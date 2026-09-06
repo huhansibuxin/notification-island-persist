@@ -853,6 +853,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WIForbiddenBids = [NSSet setWithArray:@[ @"com.apple.shortcuts" ]]; // v1.2.22：禁上岛黑名单（后续接设置页）
-    WILog(@"=== NotificationIslandPersist v1.2.22 loaded, springboard pid=%d ===", getpid());
+    WIForbiddenBids = [NSSet setWithArray:@[ @"com.apple.shortcuts", @"com.github.stormbreaker.prod", @"com.apple.Health" ]]; // v1.2.22：禁上岛黑名单（快捷指令+GitHub+健康，后续接设置页）
+    WILog(@"=== NotificationIslandPersist v1.2.23 loaded, springboard pid=%d ===", getpid());
 }
