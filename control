@@ -1,6 +1,6 @@
 Package: com.huhansibuxin.notificationislandpersist
 Name: NotificationIslandPersist
-Version: 1.2.11
+Version: 1.2.12
 Architecture: iphoneos-arm64
 Description: 所有通知在原生灵动岛显示结束后续命为常驻小药丸(左App图标+右未读计数)；点击跳App；打开App即下屏。v1.2.2 修复 v1.2.1 注册后秒崩安全模式(performSelector 无参调带参 iconDataForVariant: 垃圾参数被 retain SIGSEGV)：完全照 DYN 方法重写图标层——①WITrySel 验签只调无参方法+WICallArg1 自适应带参调用 ②图标后台预取(通知到达即取,DYN 同款),主线程视图 getter 只读缓存零重活 ③UIImageView 恒建+槽位登记,图标到位自动刷图 ④三条取图路径全部验签。
 Maintainer: huhansibuxin

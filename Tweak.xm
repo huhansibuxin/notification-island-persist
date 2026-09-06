@@ -486,19 +486,18 @@ static UIView *WIBuildPillView(NSString *bid) {
     return container;
 }
 
-static void WICheckNeverUp(NSString *bid, int attempt); // 前置声明（注册后跟随检查）
-static void WIScheduleRevive(NSString *bid, NSTimeInterval delay, NSString *why); // 前置声明（去重调度入口）
+static void WIScheduleObserve(NSString *bid, NSTimeInterval delay, NSString *why); // 前置声明（观察调度入口）
 
 static void WIUpdatePill(NSString *bid) {
     UIView *v = WIPillViews[bid];
     if (!v) return;
     UILabel *lb = (UILabel *)[v viewWithTag:99];
     if (lb) lb.text = [NSString stringWithFormat:@"%ld", (long)[WICounts[bid] integerValue]];
-    // v1.2.9：死元素检测——框架遗忘的元素（注册成功但从未 UP）收到新消息时只改计数没用，
-    // 它永远躺在屏外；新消息本身就是复活信号 → 补一脚重注册检查（busy 锁去重，链活着会跳过）
+    // v1.2.12：死元素检测——框架遗忘的元素（注册成功但从未 UP）收到新消息时只改计数没用，
+    // 但绝不能拆它重注册（v1.2.11 实机：拆的动作打断 Wetype PiP 呈现）→ 只排一次观察
     NSNumber *last = WILastMode[bid];
     if (WIAssertions[bid] && (!last || [last integerValue] != 2)) {
-        WIScheduleRevive(bid, 1.0, @"update on never-UP element");
+        WIScheduleObserve(bid, 1.0, @"update on never-UP element");
     }
 }
 
@@ -550,9 +549,9 @@ static void WIRegisterPill(NSString *bid) {
                 // 视图不在此预建：由 minimalView hook 统一创建并存 WIPillViews[bid]
                 WILog(@"REGISTERED pill bid=%@ count=%@ assertionClass=%@",
                       bid, WICounts[bid], NSStringFromClass([assertion class]));
-                // v1.2.8：通话 PiP/前台 App 呈现期间注册的元素会被框架挂起且永不调度
-                // （实测 09:48:12 注册后 50 分钟无 UP）→ 8s 后检查，从未上屏就静默重注册
-                WIScheduleRevive(bid, 8.0, @"registered");
+                // v1.2.12：只观察不折腾——注册后如果被呈现期挂起（never UP），等框架自己的
+                // 元素事件（PiP/来电/音乐）刷新调度时带活；拆+重注册已证伪且会打断 PiP
+                WIScheduleObserve(bid, 8.0, @"registered");
             } else {
                 WILog(@"registerElement returned nil for bid=%@", bid);
             }
@@ -560,54 +559,36 @@ static void WIRegisterPill(NSString *bid) {
     });
 }
 
-// v1.2.8：never-UP 复活——通话 PiP 呈现期间框架把新注册的元素挂起后彻底遗忘（无 DOWN 无
-// UP 无后续调度）。v1.2.9：取消 gave up 改持续重试（前 3 次 8s，之后 20s 慢速档）。
-// v1.2.10 的 PROMOTE-KICK（invalidatePromotedElements）被实机证伪删除：救不活死元素，且每
-// 20s 空踢晋升状态打掉 Wetype PiP 呈现、破坏 user-open suppression（点开 App 不下岛）。
-// 救活改为 v1.2.11 蹭车机制：见 SAUISystemApertureManager registerElement: hook。
-static void WICheckNeverUp(NSString *bid, int attempt) {
+// v1.2.12：零动作观察——v1.2.11 蹭车的"拆+重注册"实机证伪+有害：invalidate 死元素瞬间触发
+// aperture 元素切换 transition，正好砸在 Wetype PiP 呈现/录制上（老板：打断 PiP 语音转文字失败），
+// 而拆掉重注册的新元素照样不被调度（v1.2.9/10 已 12 轮实证）。主动重试链全部废除：
+// 死元素留在注册表不动，任何框架元素事件（Wetype PiP 激活/来电/音乐/锁屏——老板实证 PiP
+// 激活瞬间死元素被框架直接带活）来时只观察一眼 UP 了没，绝不碰任何元素。
+static void WIObserveNeverUp(NSString *bid, NSString *why) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        WIReviveBusy[bid] = nil;                            // 链在执行，排队窗口关闭
+        WIReviveBusy[bid] = nil;                            // 观察执行，窗口关闭
         if (!WISBReady) return;
         if (!WIAssertions[bid]) return;                     // 已被清（用户打开 App/点击等）
         NSNumber *last = WILastMode[bid];
-        if (last && [last integerValue] == 2) return;       // 已上屏，链条自然终止
-        if ([WICounts[bid] integerValue] < 1) return;       // 无计数不折腾
-        WILog(@"REVIVE re-register bid=%@ (never UP, attempt %d)", bid, attempt);
-        id assertion = WIAssertions[bid];
-        SEL invSel = NSSelectorFromString(@"invalidateWithReason:layoutModeChangeReason:");
-        if ([assertion respondsToSelector:invSel]) {
-            @try { ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(assertion, invSel, @"revive", 0); }
-            @catch (id e) { WILog(@"REVIVE invalidate exception: %@", e); }
-        }
-        [WIAssertions removeObjectForKey:bid];
-        [WIElements removeObjectForKey:bid];
-        [WIPillViews removeObjectForKey:bid];
-        [WILastMode removeObjectForKey:bid];                // WICounts 保留
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ WIRegisterPill(bid); });
-        // 续链：前 3 次 8s，之后 20s 慢速档，持续到上屏为止（呈现一结束下一轮即成功）
-        NSTimeInterval gap = (attempt < 3) ? 8.0 : 20.0;
-        WIReviveBusy[bid] = @YES;                           // 已排下一轮，窗口开启
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(gap * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ WICheckNeverUp(bid, attempt + 1); });
+        if (last && [last integerValue] == 2) return;       // 已上屏（框架事件带活了），链条自然终止
+        if ([WICounts[bid] integerValue] < 1) return;       // 无计数不管
+        WILog(@"OBSERVE bid=%@ still never-UP (%@) — element left alone, waiting for framework events", bid, why);
     });
 }
 
-// 复活链统一调度入口（去重）：同一 bid 任一时刻只允许一条检查链在排队/执行。
-// REGISTERED 后首查、死元素收到新消息补脚，都从这里进。
-static void WIScheduleRevive(NSString *bid, NSTimeInterval delay, NSString *why) {
+// 观察调度入口（去重）：REGISTERED 后、死元素收到新消息、原生元素事件蹭车，都从这里进。
+static void WIScheduleObserve(NSString *bid, NSTimeInterval delay, NSString *why) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!WISBReady) return;
         if (!WIAssertions[bid]) return;
         NSNumber *last = WILastMode[bid];
         if (last && [last integerValue] == 2) return;       // 已上屏
         if ([WICounts[bid] integerValue] < 1) return;
-        if (WIReviveBusy[bid]) return;                      // 已有链在排队，会自己续
+        if (WIReviveBusy[bid]) return;                      // 已有观察在排队
         WIReviveBusy[bid] = @YES;
-        WILog(@"REVIVE scheduled bid=%@ in %.0fs (%@)", bid, delay, why);
+        WILog(@"OBSERVE scheduled bid=%@ in %.0fs (%@)", bid, delay, why);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ WICheckNeverUp(bid, 1); });
+                       dispatch_get_main_queue(), ^{ WIObserveNeverUp(bid, why); });
     });
 }
 
@@ -811,25 +792,40 @@ static NSString *WIBundleIDOfRequest(id request) {
 
 %end
 
-// ---------- 蹭车：任何 aperture 元素注册时补一次死元素复活检查 ----------
-// 老板实证：Wetype PiP 一"激活"，通话后死透的 QY 药丸立刻被救活（它什么都没做，激活瞬间
-// 框架刷新了元素调度）。我们无法凭空让框架激活自己的元素（这正是卡点），但激活前必有一串
-// 框架自身的元素动作 → 在管理器每次 registerElement:（Wetype PiP/通话 scene/音乐/alert 等
-// 任何元素进场）时，给 never-UP 的死元素排一次复活检查：先观察（框架刷新可能直接带活），
-// 不活才拆掉重注册。全程不打框架状态一拳（v1.2.10 PROMOTE-KICK 的教训）。
+// ---------- 蹭车观察：任何 aperture 元素注册时看一眼死元素活没活 ----------
+// 老板实证：Wetype PiP 一"激活"，通话后死透的 QY 药丸立刻被框架直接带活（它什么都没做）。
+// v1.2.11 在此蹭车时拆+重注册死元素 → invalidate 的 transition 打断 PiP 录制（实机证伪）。
+// v1.2.12 改零动作：只排观察，绝不碰元素；另加探针记录 PiP 激活时框架的调用路径，
+// 为后续精准修复攒证据（APERTURE-REG/EVAL/LAYOUT/VC-DID-DISAPPEAR 打点）。
 %hook SAUISystemApertureManager
 - (id)registerElement:(id)el {
     id r = %orig;
     @try {
+        WILog(@"APERTURE-REG element=%@ ours=%@", NSStringFromClass([(id)el class]), WIBidOf(el) ?: @"-");
         if (WISBReady && WIAssertions.count) {
             for (NSString *bid in WIAssertions) {
                 NSNumber *last = WILastMode[bid];
                 if (last && [last integerValue] == 2) continue;   // 活的，不碰
                 if ([WICounts[bid] integerValue] < 1) continue;
-                WIScheduleRevive(bid, 3.0, @"native-element-event");
+                WIScheduleObserve(bid, 3.0, @"native-element-event");
             }
         }
     } @catch (id e) {}
+    return r;
+}
+- (id)_reevaluatePromotedElements {
+    id r = %orig;
+    WILog(@"APERTURE-EVAL reevaluate-promoted");
+    return r;
+}
+- (id)_requestHostNeedsLayout {
+    id r = %orig;
+    WILog(@"APERTURE-LAYOUT request-host-needs-layout");
+    return r;
+}
+- (id)elementViewControllingDidDisappear:(id)vc {
+    id r = %orig;
+    WILog(@"APERTURE-VC-DID-DISAPPEAR vc=%@", NSStringFromClass([(id)vc class]));
     return r;
 }
 %end
@@ -925,5 +921,5 @@ static NSString *WIBundleIDOfRequest(id request) {
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WILog(@"=== NotificationIslandPersist v1.2.11 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.12 loaded, springboard pid=%d ===", getpid());
 }
