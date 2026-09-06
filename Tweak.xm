@@ -91,7 +91,6 @@ static NSMutableDictionary<NSString *, NSNumber *> *WICounts = nil;    // bid ->
 static NSMutableDictionary<NSString *, UIView *> *WIPillViews = nil;   // bid -> 药丸视图
 static NSMutableDictionary<NSString *, UIImage *> *WIIconCache = nil;  // bid -> 图标缓存
 static NSMutableDictionary<NSString *, NSNumber *> *WILastMode = nil;  // bid -> 我们元素最后的 layoutMode（2=可见 0=被压）
-static NSMutableDictionary<NSString *, NSDate *> *WIBannerSeenAt = nil; // bid -> 最近一次 banner 通知到达时间（BBServer 去重窗口）
 static BOOL WISBReady = NO;                                            // SB 启动稳定闸门
 static NSString *const kWIDelayKey = @"NotifIslandPersistDelay";       // 延迟秒数，默认 2.0（v1.2.8）
 
@@ -742,12 +741,16 @@ static NSString *WIBundleIDOfRequest(id request) {
 // v1.2.12 改零动作：只排观察，绝不碰元素；另加探针记录 PiP 激活时框架的调用路径，
 // 为后续精准修复攒证据（APERTURE-REG/EVAL/LAYOUT/VC-DID-DISAPPEAR 打点）。
 // ---------- Hook 通知到达（只读，不改原生显示） ----------
-// 通知到达统一入口（banner 与锁屏 bulletin 两路共用）：计数 + 图标预取 + 注册/更新
-static void WINotificationArrived(NSString *bid) {
+// 通知到达统一入口（v1.2.19：计数只走 bulletin 这一路；banner 路不带 count）。
+// v1.2.18 实机日志钉死：每条真实消息 bulletin 先入库、banner 后到，双路都计数 = 翻倍。
+// banner 只剩图标预取 + 注册/更新职责，计数职责全归 BBServer（全量通知唯一入库口）。
+static void WINotificationArrived(NSString *bid, BOOL count) {
     if (!bid || ![bid length]) bid = @"unknown"; // 所有通知都接管
-    NSInteger c = [WICounts[bid] integerValue] + 1;
-    WICounts[bid] = @(c);
-    WILog(@"NOTIF arrived bid=%@ count=%ld", bid, (long)c);
+    if (count) {
+        NSInteger c = [WICounts[bid] integerValue] + 1;
+        WICounts[bid] = @(c);
+        WILog(@"NOTIF arrived bid=%@ count=%ld", bid, (long)c);
+    }
     // v1.2.2：收到通知立刻后台预取图标（DYN 同款时机——视图 getter 零重活的前提）
     WIFetchIconAsync(bid);
     if (WIAssertions[bid]) {
@@ -769,8 +772,9 @@ static void WINotificationArrived(NSString *bid) {
     %orig;
     @try {
         NSString *bid = WIBundleIDOfRequest(request);
-        WIBannerSeenAt[bid ?: @"unknown"] = [NSDate date];   // BBServer 去重窗口起点
-        WINotificationArrived(bid);
+        // v1.2.19：banner 不再计数（bulletin 先到、banner 后到，双路计数必翻倍）——
+        // banner 路只保留图标预取 + 注册/更新
+        WINotificationArrived(bid, NO);
     } @catch (id e) {
         WILog(@"postNotificationRequest exception: %@", e);
     }
@@ -779,8 +783,9 @@ static void WINotificationArrived(NSString *bid) {
 %end
 
 // ---------- 锁屏通知（v1.2.18）：锁屏消息不走 banner destination（老板实测药丸不注册），
-// 全量通知的入库总口是 BBServer _addBulletin:（锁屏+banner 都过）。去重：banner 到达后
-// 4s 内同 bid 的 bulletin 视为已计数（锁屏场景无 banner → 无窗口 → 全量计数）。
+// 全量通知的入库总口是 BBServer _addBulletin:（锁屏+banner 都过）。
+// v1.2.19：计数职责全归这里（全量唯一入库口，天然无重复），去重时间窗方案删除——
+// v1.2.18 实机：bulletin 比 banner 先到，"banner 先到拦 bulletin"方向反了，永远拦不住。
 %hook BBServer
 
 - (id)_addBulletin:(id)bulletin {
@@ -788,13 +793,8 @@ static void WINotificationArrived(NSString *bid) {
     @try {
         NSString *bid = WIStrSel(bulletin, @"sectionID");
         NSString *bulletinID = WIStrSel(bulletin, @"bulletinID");
-        NSDate *lastBanner = WIBannerSeenAt[bid ?: @"unknown"];
-        if (lastBanner && -[lastBanner timeIntervalSinceNow] < 4.0) {
-            WILog(@"BULLETIN deduped bid=%@ id=%@ (banner counted)", bid, bulletinID);
-            return r;
-        }
         WILog(@"BULLETIN arrived bid=%@ id=%@", bid, bulletinID);
-        WINotificationArrived(bid);
+        WINotificationArrived(bid, YES);
     } @catch (id e) { WILog(@"BBServer addBulletin exception: %@", e); }
     return r;
 }
@@ -818,48 +818,22 @@ static void WINotificationArrived(NSString *bid) {
 
 %end
 
-// ---------- FBScene 激活（v1.2.1 恢复：v1.2.0 删除此 hook 属加载期差异，实测疑似引发
-//             SB 启动挂死 watchdog 循环；命中与否不影响安全，命中即下屏） ----------
-%hook FBScene
+// ---------- App 激活下岛（v1.2.19）：iOS16 实机证伪 FBScene 两个 activate 变体 hook
+// （单参/双参日志均零命中，scene 激活不走那条路）。换真正的激活总入口：
+// FBSystemService -_activateBundleID:...（dump FrontBoard.h:2085）——点图标/搜索/通知
+// 点击打开任何 App 都经此（bundleID 直接是参数），已运行 App 被拉前台同样命中。
+// v1.2.6-16 的 suppression YES 副作用下岛已删，这里补上正经信号。
+%hook FBSystemService
 
-- (id)activateWithTransitionContext:(id)context {
+- (id)_activateBundleID:(id)bid requestID:(id)rid isTrusted:(id)trusted options:(id)opts source:(id)src originalSource:(id)osrc withResult:(id)res {
     id ret = %orig;
     @try {
-        NSString *bid = nil;
-        id sceneID = WITrySel(self, @"sceneID");
-        bid = WIStrSel(sceneID, @"bundleIdentifier");
-        if (!bid.length) bid = WIStrSel(self, @"sb_bundleIdentifierWithFallback");
-        if (!bid.length) {
-            id ci = WITrySel(self, @"clientIdentity");
-            bid = WIStrSel(ci, @"bundleIdentifier");
-        }
-        // v1.2.5：不再逐次打日志（respring 后固定打 6+ 条全是 bid=null 的噪音）；bid 命中才记
-        if (bid.length) {
-            WILog(@"SCENE activated bid=%@", bid);
+        if ([bid isKindOfClass:[NSString class]] && [(NSString *)bid length] &&
+            (WIAssertions[bid] || [WICounts[bid] integerValue] > 0)) {
+            WILog(@"ACTIVATE app bid=%@", bid);
             WIInvalidatePill(bid);
         }
-    } @catch (id e) { WILog(@"FBScene activate exception: %@", e); }
-    return ret;
-}
-
-// v1.2.18：iOS16 实际走双参数版激活（dump FrontBoard.h:1244）——v1.2.17 前只 hook 单参数版
-// 从未命中（日志 SCENE activated 零条），直接点图标打开 App 不下岛的根因。动作同上。
-- (id)activateWithTransitionContext:(id)context completion:(id)completion {
-    id ret = %orig;
-    @try {
-        NSString *bid = nil;
-        id sceneID = WITrySel(self, @"sceneID");
-        bid = WIStrSel(sceneID, @"bundleIdentifier");
-        if (!bid.length) bid = WIStrSel(self, @"sb_bundleIdentifierWithFallback");
-        if (!bid.length) {
-            id ci = WITrySel(self, @"clientIdentity");
-            bid = WIStrSel(ci, @"bundleIdentifier");
-        }
-        if (bid.length) {
-            WILog(@"SCENE activated(completion) bid=%@", bid);
-            WIInvalidatePill(bid);
-        }
-    } @catch (id e) { WILog(@"FBScene activate(completion) exception: %@", e); }
+    } @catch (id e) { WILog(@"FBSystemService activate exception: %@", e); }
     return ret;
 }
 
@@ -875,6 +849,5 @@ static void WINotificationArrived(NSString *bid) {
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WIBannerSeenAt = [NSMutableDictionary dictionary];
-    WILog(@"=== NotificationIslandPersist v1.2.18 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.19 loaded, springboard pid=%d ===", getpid());
 }
