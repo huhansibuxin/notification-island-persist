@@ -91,6 +91,7 @@ static NSMutableDictionary<NSString *, NSNumber *> *WICounts = nil;    // bid ->
 static NSMutableDictionary<NSString *, UIView *> *WIPillViews = nil;   // bid -> 药丸视图
 static NSMutableDictionary<NSString *, UIImage *> *WIIconCache = nil;  // bid -> 图标缓存
 static NSMutableDictionary<NSString *, NSNumber *> *WILastMode = nil;  // bid -> 我们元素最后的 layoutMode（2=可见 0=被压）
+static NSMutableDictionary<NSString *, NSNumber *> *WIReviveBusy = nil; // bid -> YES=该 bid 已有一条复活检查链在排队（去重防堆积）
 static BOOL WISBReady = NO;                                            // SB 启动稳定闸门
 static NSString *const kWIDelayKey = @"NotifIslandPersistDelay";       // 延迟秒数，默认 2.0（v1.2.8）
 
@@ -485,11 +486,20 @@ static UIView *WIBuildPillView(NSString *bid) {
     return container;
 }
 
+static void WICheckNeverUp(NSString *bid, int attempt); // 前置声明（注册后跟随检查）
+static void WIScheduleRevive(NSString *bid, NSTimeInterval delay, NSString *why); // 前置声明（去重调度入口）
+
 static void WIUpdatePill(NSString *bid) {
     UIView *v = WIPillViews[bid];
     if (!v) return;
     UILabel *lb = (UILabel *)[v viewWithTag:99];
     if (lb) lb.text = [NSString stringWithFormat:@"%ld", (long)[WICounts[bid] integerValue]];
+    // v1.2.9：死元素检测——框架遗忘的元素（注册成功但从未 UP）收到新消息时只改计数没用，
+    // 它永远躺在屏外；新消息本身就是复活信号 → 补一脚重注册检查（busy 锁去重，链活着会跳过）
+    NSNumber *last = WILastMode[bid];
+    if (WIAssertions[bid] && (!last || [last integerValue] != 2)) {
+        WIScheduleRevive(bid, 1.0, @"update on never-UP element");
+    }
 }
 
 // ---------- 前台 App 监听 ----------
@@ -505,7 +515,6 @@ static NSString *WIFrontmostBundleID(void) {
 }
 
 // ---------- 注册 / 更新 / 下屏 ----------
-static void WICheckNeverUp(NSString *bid, int attempt); // 前置声明（注册后跟随检查）
 
 static void WIRegisterPill(NSString *bid) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -543,8 +552,7 @@ static void WIRegisterPill(NSString *bid) {
                       bid, WICounts[bid], NSStringFromClass([assertion class]));
                 // v1.2.8：通话 PiP/前台 App 呈现期间注册的元素会被框架挂起且永不调度
                 // （实测 09:48:12 注册后 50 分钟无 UP）→ 8s 后检查，从未上屏就静默重注册
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{ WICheckNeverUp(bid, 1); });
+                WIScheduleRevive(bid, 8.0, @"registered");
             } else {
                 WILog(@"registerElement returned nil for bid=%@", bid);
             }
@@ -554,16 +562,18 @@ static void WIRegisterPill(NSString *bid) {
 
 // v1.2.8：never-UP 复活（静默重注册，不直接拽 mode）——通话 PiP 呈现期间框架把新注册的
 // 元素挂起后彻底遗忘（无 DOWN 无 UP 无后续调度），唯一出路是拆掉重新 registerElement:。
-// 静默 = 不打断任何正在显示的 alert/岛（只拆我们自己的元素，呈现时机完全由框架决定）；
-// 呈现期间重试仍会被挂起 → 每 8s 重试最多 3 次，呈现一结束立刻注册成功上屏。
+// v1.2.9 修正：v1.2.8 的"最多 3 次 gave up"是致命伤——give up 后元素还挂在字典里，后续
+// 新消息全走"更新已有元素"分支（只改计数），死元素永不重注册，通话结束后也永不上岛
+// （实测 18:18:53 gave up 后 4 条新消息无一触发注册）。改为持续重试：前 3 次 8s 间隔，
+// 之后 20s 慢速档，直到上屏/被清为止；另加 busy 锁去重（实测同秒双检查器堆积）。
 static void WICheckNeverUp(NSString *bid, int attempt) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        WIReviveBusy[bid] = nil;                            // 链在执行，排队窗口关闭
         if (!WISBReady) return;
         if (!WIAssertions[bid]) return;                     // 已被清（用户打开 App/点击等）
         NSNumber *last = WILastMode[bid];
-        if (last && [last integerValue] == 2) return;       // 已上屏，正常
+        if (last && [last integerValue] == 2) return;       // 已上屏，链条自然终止
         if ([WICounts[bid] integerValue] < 1) return;       // 无计数不折腾
-        if (attempt > 3) { WILog(@"REVIVE gave up bid=%@ (3 attempts)", bid); return; }
         WILog(@"REVIVE re-register bid=%@ (never UP, attempt %d)", bid, attempt);
         id assertion = WIAssertions[bid];
         SEL invSel = NSSelectorFromString(@"invalidateWithReason:layoutModeChangeReason:");
@@ -577,8 +587,28 @@ static void WICheckNeverUp(NSString *bid, int attempt) {
         [WILastMode removeObjectForKey:bid];                // WICounts 保留
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ WIRegisterPill(bid); });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+        // 续链：前 3 次 8s，之后 20s 慢速档，持续到上屏为止（呈现一结束下一轮即成功）
+        NSTimeInterval gap = (attempt < 3) ? 8.0 : 20.0;
+        WIReviveBusy[bid] = @YES;                           // 已排下一轮，窗口开启
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(gap * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ WICheckNeverUp(bid, attempt + 1); });
+    });
+}
+
+// 复活链统一调度入口（去重）：同一 bid 任一时刻只允许一条检查链在排队/执行。
+// REGISTERED 后首查、死元素收到新消息补脚，都从这里进。
+static void WIScheduleRevive(NSString *bid, NSTimeInterval delay, NSString *why) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!WISBReady) return;
+        if (!WIAssertions[bid]) return;
+        NSNumber *last = WILastMode[bid];
+        if (last && [last integerValue] == 2) return;       // 已上屏
+        if ([WICounts[bid] integerValue] < 1) return;
+        if (WIReviveBusy[bid]) return;                      // 已有链在排队，会自己续
+        WIReviveBusy[bid] = @YES;
+        WILog(@"REVIVE scheduled bid=%@ in %.0fs (%@)", bid, delay, why);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ WICheckNeverUp(bid, 1); });
     });
 }
 
@@ -626,6 +656,7 @@ static void WIInvalidatePill(NSString *bid) {
         [WIPillViews removeObjectForKey:bid];
         [WILastMode removeObjectForKey:bid];
         [WICounts removeObjectForKey:bid];
+        WIReviveBusy[bid] = nil;                            // v1.2.9：复活链随之终止
         WILog(@"INVALIDATED pill bid=%@", bid);
     };
     // v1.2.4：主线程同步执行——框架高频询问 suppression 时同一帧内状态即清零，天然防重复触发
@@ -668,6 +699,7 @@ static NSString *WIBundleIDOfRequest(id request) {
             WILastMode[bid] = @(mode);
             if (mode == 2 && reason == 1) {
                 WILog(@"NATIVE-EL pill UP bid=%@", bid);
+                WIReviveBusy[bid] = nil;             // v1.2.9：已上屏，复活链自然终止
                 WIFlushPendingPills();   // alert 收起/元素回归 → 待注册的常驻立刻上屏
             } else if (mode == 0 && reason == 4) {
                 WILog(@"NATIVE-EL pill DOWN bid=%@", bid);
@@ -866,6 +898,7 @@ static NSString *WIBundleIDOfRequest(id request) {
     WIAssertions = [NSMutableDictionary dictionary];
     WICounts     = [NSMutableDictionary dictionary];
     WIPillViews  = [NSMutableDictionary dictionary];
+    WIReviveBusy = [NSMutableDictionary dictionary];
     WIIconCache  = [NSMutableDictionary dictionary];
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
