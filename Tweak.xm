@@ -833,10 +833,11 @@ static NSString *WIBundleIDOfRequest(id request) {
 }
 %new
 - (BOOL)shouldSuppressElementWhilePresentingAppWithBundleId:(id)bid {
-    // v1.2.7：区分两种"呈现"——①用户打开 App（药丸当前可见 mode=2）→ 清计数下岛；
-    // ②视频通话 PiP 等后台呈现（药丸还没 UP 或已被压 mode≠2）→ 只返回 YES 让框架隐藏，
-    //   不清计数（v1.2.6 实机：微信视频通话期间注册的药丸被一压就 invalidate，通话结束
-    //   药丸永远回不来）。呈现结束框架自动解除抑制，药丸自己回来。
+    // v1.2.16：只保留"用户打开 App 下岛"路径。v1.2.6 的②分支（PiP/通话呈现期间对不可见
+    // 元素回 YES 让框架隐藏，"呈现结束框架自动解除"）被实机全面证伪——框架拿到 YES 后把
+    // 元素挂起并彻底遗忘，永不自动解除：通话中注册的 qy 药丸永不上屏（50 分钟零 UP）、
+    // 通话结束后新注册照样被埋（呈现状态缓存卡死）、respring 才能恢复。原生抑制
+    // （mode 0 reason 4， xin 全程正常证明其会正常解除）才是通话期压制的正确通道。
     NSString *mine = WIBidOf(self);
     if (!mine || ![bid isKindOfClass:[NSString class]]) return NO;
     if ([bid isEqualToString:mine]) {
@@ -846,7 +847,11 @@ static NSString *WIBundleIDOfRequest(id request) {
             WILog(@"SUPPRESS-activate(user-open) bid=%@ -> invalidate", mine);
             WIInvalidatePill(mine);
         }
-        return YES;
+        // 诊断打点：通话结束后框架若还在拿 qy 问这个问题 = 框架呈现状态也卡住了（下版目标）
+        if (!visible && WIAssertions[mine]) {
+            WILog(@"SUPPRESS-ASK dead-element bid=%@ (framework still thinks presenting) -> answering NO", mine);
+        }
+        return NO;
     }
     return NO; // 其他 App 前台不抑制我们的药丸
 }
@@ -1003,5 +1008,5 @@ static NSString *WIBundleIDOfRequest(id request) {
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WILog(@"=== NotificationIslandPersist v1.2.15 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.16 loaded, springboard pid=%d ===", getpid());
 }
