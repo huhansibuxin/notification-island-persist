@@ -218,6 +218,7 @@ static UIImage *WIIconForBID(NSString *bid) {
 // 图标视图槽位登记：bid -> [UIImageView]，后台取到图标后主线程统一刷新
 static NSMutableDictionary<NSString *, NSMutableArray<UIImageView *> *> *WIIconSlots = nil;
 static NSMutableSet<NSString *> *WIFetching = nil;   // 在途去重（主线程访问）
+static NSMutableSet<NSString *> *WIFailedBIDs = nil; // v1.2.24：图标获取失败名单（失败一次永久跳过，防每条消息重跑 LSApplicationProxy 全链路）
 
 // 把某个 UIImageView 登记到 bid 的槽位（主线程调用）
 static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
@@ -370,15 +371,15 @@ static UIImage *WIFetchIconSync(NSString *bid) {
 static void WIFetchIconAsync(NSString *bid) {
     if (!bid || [bid isEqualToString:@"unknown"]) return;
     if (WIIconCache[bid] || [WIFetching containsObject:bid]) return;
+    // v1.2.24：失败过的 bid 不再重试（失败通常=全路径取不到，重试纯属烧 CPU；
+    // 药丸有蓝点占位兜底，不影响显示）
+    if ([WIFailedBIDs containsObject:bid]) return;
     [WIFetching addObject:bid];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         UIImage *img = WIFetchIconSync(bid);
         dispatch_async(dispatch_get_main_queue(), ^{
             [WIFetching removeObject:bid];
             if (![img isKindOfClass:[UIImage class]]) {
-                static NSMutableSet *WIFailedBIDs = nil;
-                static dispatch_once_t once;
-                dispatch_once(&once, ^{ WIFailedBIDs = [NSMutableSet set]; });
                 if (![WIFailedBIDs containsObject:bid]) {
                     [WIFailedBIDs addObject:bid];
                     WILog(@"ICON FAILED all paths bid=%@", bid);
@@ -779,8 +780,13 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     @try {
         NSString *bid = WIStrSel(bulletin, @"sectionID");
         NSString *bulletinID = WIStrSel(bulletin, @"bulletinID");
-        WILog(@"BULLETIN arrived bid=%@ id=%@", bid, bulletinID);
-        WINotificationArrived(bid, YES);
+        // v1.2.24：_addBulletin 回调在后台线程——药丸全部状态字典收口主线程
+        // （v1.2.19 跨线程裸读实锤会安全模式，同类隐患在此根除）。这里只入队不等待，
+        // 主线程做的都是字典操作+入队，毫秒级，不卡 SB。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            WILog(@"BULLETIN arrived bid=%@ id=%@", bid, bulletinID);
+            WINotificationArrived(bid, YES);
+        });
     } @catch (id e) { WILog(@"BBServer addBulletin exception: %@", e); }
     return r;
 }
@@ -852,7 +858,8 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIIconCache  = [NSMutableDictionary dictionary];
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
+    WIFailedBIDs = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
     WIForbiddenBids = [NSSet setWithArray:@[ @"com.apple.shortcuts", @"com.github.stormbreaker.prod", @"com.apple.Health" ]]; // v1.2.22：禁上岛黑名单（快捷指令+GitHub+健康，后续接设置页）
-    WILog(@"=== NotificationIslandPersist v1.2.23 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.24 loaded, springboard pid=%d ===", getpid());
 }
