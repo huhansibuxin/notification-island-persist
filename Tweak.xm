@@ -225,92 +225,127 @@ static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
     if (![arr containsObject:iv]) [arr addObject:iv];
 }
 
-// 单次同步取图标（只在后台并发队列调用；每条路径都验签+@try，最坏返回 nil）
+// 单次同步取图标（只在后台并发队列调用）。v1.2.5 按运行时 dump 全部重核：
+//   A. +UIApplication _applicationIconImageForBundleIdentifier:format:scale:（dump 实锤存在；
+//      format/scale 类型未知 → 签名自适应，多组取值试到出图为止）
+//   B. LSApplicationProxy applicationProxyForIdentifier: → iconDataForVariant:(单参版 dump 481 行)
+//   C. LSApplicationProxy _LSRecord_resolve__iconFileNames → bundleURL 拼路径直接读文件（606 行）
+//   D. SBIconController.iconModel → applicationIconForBundleIdentifier:（dump 31 行，v1.2.2 用错
+//      成 applicationIconForIdentifier: 根本不存在）→ generateIconImage:/iconImage
+//   注：iOS16 的 generateIconImageWithInfo: 是结构体参数（SBIconImageInfo，布局 dump 未给），
+//       猜布局有 SB 崩溃风险 → 全程不用结构体路径。
+//   每条路径单独打点（一次/每App，后台线程），失败能直接看出死在哪。
 static UIImage *WIFetchIconSync(NSString *bid) {
     UIImage *img = nil;
 
-    // 路径1：UIApplication +_applicationIconImageForBundleIdentifier:format:scale:
-    //   dump 显示 "types unknown"（全标 id 不可信）→ 读真实签名按类型自适应传 format/scale
-    Class uc = NSClassFromString(@"UIApplication");
-    SEL s1 = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
-    if (uc && [uc respondsToSelector:s1]) {
-        @try {
+    // A. UIApplication 类方法（format/scale 自适应 + 多组取值）
+    {
+        Class uc = NSClassFromString(@"UIApplication");
+        SEL s1 = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
+        if (uc && [uc respondsToSelector:s1]) {
             NSMethodSignature *sg = [uc methodSignatureForSelector:s1];
             if (sg && [sg numberOfArguments] == 5 && *sg.methodReturnType == '@') {
-                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
-                [inv setTarget:uc];
-                [inv setSelector:s1];
-                [inv setArgument:&bid atIndex:2];
-                for (NSUInteger ai = 3; ai <= 4; ai++) {   // format / scale
-                    const char t = *[sg getArgumentTypeAtIndex:ai];
-                    if (t == '@') { id o = @(2); [inv setArgument:&o atIndex:ai]; }
-                    else if (t == 'd' || t == 'f') { double v = 2.0; [inv setArgument:&v atIndex:ai]; }
-                    else if (strchr("iIlLqQsScC", t)) { long v = 2; [inv setArgument:&v atIndex:ai]; }
-                }
-                [inv invoke];
-                void *ret = NULL;
-                [inv getReturnValue:&ret];
-                img = (__bridge UIImage *)ret;
-            }
-        } @catch (id e) { img = nil; }
-    }
-    if (![img isKindOfClass:[UIImage class]]) img = nil;
-
-    // 路径2：LSApplicationProxy → iconDataForVariant: → imageWithData:
-    //   （v1.2.1 就崩在这条链：无参调带参方法。现在 WICallArg1 验签后调用）
-    if (!img) {
-        @try {
-            Class pc = NSClassFromString(@"LSApplicationProxy");
-            id proxy = WICallArg1(pc, NSSelectorFromString(@"applicationProxyForIdentifier:"), bid);
-            if (!proxy) proxy = WICallArg1(pc, NSSelectorFromString(@"applicationProxyForBundleIdentifier:"), bid);
-            if (proxy) {
-                NSData *data = WICallArg1(proxy, NSSelectorFromString(@"iconDataForVariant:"), @1);
-                if (![data isKindOfClass:[NSData class]])
-                    data = WICallArg1(proxy, NSSelectorFromString(@"iconDataForVariant:withOptions:"), @1);
-                if (![data isKindOfClass:[NSData class]]) {
-                    // withOptions: 的第二参按对象传 nil 再试一次（options 允许空）
-                    SEL s2 = NSSelectorFromString(@"iconDataForVariant:withOptions:");
-                    if ([proxy respondsToSelector:s2]) {
+                const long fmts[3] = {0, 1, 2};
+                const double scales[2] = {2.0, 3.0};
+                for (int fi = 0; fi < 3 && !img; fi++) {
+                    for (int si = 0; si < 2 && !img; si++) {
                         @try {
-                            NSMethodSignature *sg = [proxy methodSignatureForSelector:s2];
-                            if (sg && [sg numberOfArguments] == 4 && *sg.methodReturnType == '@'
-                                && *[sg getArgumentTypeAtIndex:2] == '@'
-                                && *[sg getArgumentTypeAtIndex:3] == '@') {
-                                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
-                                [inv setTarget:proxy];
-                                [inv setSelector:s2];
-                                id v1 = @1, v2 = nil;
-                                [inv setArgument:&v1 atIndex:2];
-                                [inv setArgument:&v2 atIndex:3];
-                                [inv invoke];
-                                void *ret = NULL;
-                                [inv getReturnValue:&ret];
-                                data = (__bridge NSData *)ret;
+                            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
+                            [inv setTarget:uc];
+                            [inv setSelector:s1];
+                            [inv setArgument:&bid atIndex:2];
+                            for (NSUInteger ai = 3; ai <= 4; ai++) {
+                                const char t = *[sg getArgumentTypeAtIndex:ai];
+                                if (t == '@') { id o = (ai == 3) ? @(fmts[fi]) : @(scales[si]); [inv setArgument:&o atIndex:ai]; }
+                                else if (t == 'd' || t == 'f') { double v = (ai == 3) ? (double)fmts[fi] : scales[si]; [inv setArgument:&v atIndex:ai]; }
+                                else if (strchr("iIlLqQsScC", t)) { long v = (ai == 3) ? fmts[fi] : (long)scales[si]; [inv setArgument:&v atIndex:ai]; }
                             }
-                        } @catch (id e) { data = nil; }
+                            [inv invoke];
+                            void *ret = NULL;
+                            [inv getReturnValue:&ret];
+                            id r = (__bridge id)ret;
+                            if ([r isKindOfClass:[UIImage class]]) {
+                                img = r;
+                                WILog(@"ICON pathA ok fmt=%ld scale=%.1f bid=%@", (long)fmts[fi], scales[si], bid);
+                            }
+                        } @catch (id e) { WILog(@"ICON pathA exc bid=%@", bid); }
                     }
                 }
-                if (![data isKindOfClass:[NSData class]]) data = WITrySel(proxy, @"bestIconData");
-                if ([data isKindOfClass:[NSData class]]) img = [UIImage imageWithData:data];
+                if (!img) WILog(@"ICON pathA miss(all 6 combos) bid=%@", bid);
+            } else {
+                WILog(@"ICON pathA sig mismatch bid=%@", bid);
             }
-        } @catch (id e) { img = nil; }
+        } else {
+            WILog(@"ICON pathA no-respond bid=%@", bid);
+        }
     }
-    if (![img isKindOfClass:[UIImage class]]) img = nil;
 
-    // 路径3：SBIconController.iconModel → applicationIconForIdentifier: → generateIconImage:
+    // B. LSApplicationProxy → iconDataForVariant:
+    if (!img) {
+        Class pc = NSClassFromString(@"LSApplicationProxy");
+        id proxy = WICallArg1(pc, NSSelectorFromString(@"applicationProxyForIdentifier:"), bid);
+        if (!proxy) proxy = WICallArg1(pc, NSSelectorFromString(@"applicationProxyForBundleIdentifier:"), bid);
+        if (proxy) {
+            NSData *data = WICallArg1(proxy, NSSelectorFromString(@"iconDataForVariant:"), @1);
+            if (![data isKindOfClass:[NSData class]]) data = WICallArg1(proxy, NSSelectorFromString(@"iconDataForVariant:"), @0);
+            if (![data isKindOfClass:[NSData class]]) data = WITrySel(proxy, @"bestIconData");
+            if ([data isKindOfClass:[NSData class]]) {
+                img = [UIImage imageWithData:data];
+                WILog(@"ICON pathB %@ bid=%@", img ? @"ok" : @"data-not-image", bid);
+            } else {
+                WILog(@"ICON pathB no-data bid=%@", bid);
+            }
+        } else {
+            WILog(@"ICON pathB no-proxy bid=%@", bid);
+        }
+    }
+
+    // C. LSApplicationProxy → 图标文件名数组 → bundleURL 直接读文件
+    if (!img) {
+        Class pc = NSClassFromString(@"LSApplicationProxy");
+        id proxy = WICallArg1(pc, NSSelectorFromString(@"applicationProxyForIdentifier:"), bid);
+        if (proxy) {
+            NSArray *names = WITrySel(proxy, @"_LSRecord_resolve__iconFileNames");
+            NSURL *bundleURL = WITrySel(proxy, @"bundleURL");
+            if ([names count] && [bundleURL isKindOfClass:[NSURL class]]) {
+                // 取最大尺寸的（通常最后一个；逐个试到出图）
+                for (NSInteger i = (NSInteger)[names count] - 1; i >= 0 && !img; i--) {
+                    NSString *nm = names[i];
+                    if (![nm isKindOfClass:[NSString class]]) continue;
+                    NSString *p = [bundleURL.path stringByAppendingPathComponent:nm];
+                    UIImage *cand = [UIImage imageWithContentsOfFile:p];
+                    if (cand) {
+                        img = cand;
+                        WILog(@"ICON pathC ok file=%@ bid=%@", nm, bid);
+                    }
+                }
+                if (!img) WILog(@"ICON pathC files-not-readable bid=%@", bid);
+            } else {
+                WILog(@"ICON pathC no-names(or url) bid=%@", bid);
+            }
+        }
+    }
+
+    // D. SBIconController.iconModel → applicationIconForBundleIdentifier:（v1.2.2 方法名写错了）
     if (!img) {
         id ic = WITrySel(NSClassFromString(@"SBIconController"), @"sharedInstance");
         id model = WITrySel(ic, @"iconModel");
         if (model) {
-            id appIcon = WICallArg1(model, NSSelectorFromString(@"applicationIconForIdentifier:"), bid);
+            id appIcon = WICallArg1(model, NSSelectorFromString(@"applicationIconForBundleIdentifier:"), bid);
             if (appIcon) {
-                // generateIconImage: 的参数是尺寸枚举，类型未知 → 先按 2 再按 0 试
-                id im = WICallArg1(appIcon, NSSelectorFromString(@"generateIconImage:"), @2);
-                if (![im isKindOfClass:[UIImage class]])
-                    im = WICallArg1(appIcon, NSSelectorFromString(@"generateIconImage:"), @0);
+                id im = WICallArg1(appIcon, NSSelectorFromString(@"generateIconImage:"), @0); // 老签名若还在
                 if (![im isKindOfClass:[UIImage class]]) im = WITrySel(appIcon, @"iconImage");
-                if ([im isKindOfClass:[UIImage class]]) img = im;
+                if ([im isKindOfClass:[UIImage class]]) {
+                    img = im;
+                    WILog(@"ICON pathD ok bid=%@", bid);
+                } else {
+                    WILog(@"ICON pathD icon-obj-no-image bid=%@", bid);
+                }
+            } else {
+                WILog(@"ICON pathD no-icon-obj bid=%@", bid);
             }
+        } else {
+            WILog(@"ICON pathD no-model bid=%@", bid);
         }
     }
     return [img isKindOfClass:[UIImage class]] ? img : nil;
@@ -443,37 +478,10 @@ static void WIUpdatePill(NSString *bid) {
     if (lb) lb.text = [NSString stringWithFormat:@"%ld", (long)[WICounts[bid] integerValue]];
 }
 
-// ---------- 前台 App 监听（v1.2.1：KVO 装配延迟到 SB 完全启动后；v1.2.0 在 %ctor 里装配
-//             是 SB 启动挂死 watchdog 循环的加载期差异之一，已挪出 %ctor） ----------
-static BOOL WIKVOArmed = NO;
-
-@interface WIFrontAppWatcher : NSObject
-@end
-@implementation WIFrontAppWatcher
-- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)obj
-                        change:(NSDictionary *)change context:(void *)ctx {
-    id front = change[NSKeyValueChangeNewKey];
-    if (![front isKindOfClass:[NSObject class]] || front == [NSNull null]) return;
-    NSString *bid = WIStrSel(front, @"bundleIdentifier");
-    if (![bid length]) return;
-    WILog(@"FRONT changed bid=%@", bid);
-    dispatch_async(dispatch_get_main_queue(), ^{ WIInvalidatePill(bid); });
-}
-@end
-static WIFrontAppWatcher *WIFrontWatcher = nil;
-
-static void WIArmFrontAppKVO(void) {
-    if (WIKVOArmed) return;
-    WIKVOArmed = YES;
-    if (!WIFrontWatcher) WIFrontWatcher = [[WIFrontAppWatcher alloc] init];
-    id ctrl = WITrySel(NSClassFromString(@"SBApplicationController"), @"sharedInstance");
-    if (!ctrl) { WILog(@"KVO: no SBApplicationController"); WIKVOArmed = NO; return; }
-    @try {
-        [ctrl addObserver:WIFrontWatcher forKeyPath:@"frontmostApplication"
-                  options:NSKeyValueObservingOptionNew context:NULL];
-        WILog(@"KVO armed on frontmostApplication");
-    } @catch (id e) { WILog(@"KVO arm exception: %@", e); WIKVOArmed = NO; }
-}
+// ---------- 前台 App 监听 ----------
+// v1.2.5 删除 KVO frontmostApplication 全套（v1.2.1 挪迟装配/v1.2.3 改抑制通道都试过）：
+// iOS16 SBApplicationController 无此属性，KVO 永不触发（日志零条 FRONT changed），纯死代码。
+// "打开 App 下岛"已由 shouldSuppressElementWhilePresentingAppWithBundleId: 原生通道承担。
 
 // ---------- aperture controller ----------
 static NSString *WIFrontmostBundleID(void) {
@@ -532,6 +540,22 @@ static void WIRegisterWhenReady(NSString *bid, int retries) {
                    dispatch_get_main_queue(), ^{ WIRegisterWhenReady(bid, retries + 1); });
 }
 
+// ---------- v1.2.5：事件驱动上屏冲刷 ----------
+// 原生 alert 岛收起的瞬间（setLayoutMode mode=0 reason=4，非我们的元素）触发：
+// 把所有"有计数但还没注册"的 App 立刻注册上屏。WIRegisterPill 幂等（有 assertion 直接跳过），
+// 和兜底定时器谁先到都一样，不会重复。
+static void WIFlushPendingPills(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!WISBReady) return;
+        for (NSString *bid in WICounts) {
+            if ([WICounts[bid] integerValue] >= 1 && !WIAssertions[bid]) {
+                WILog(@"FLUSH on alert-collapse bid=%@", bid);
+                WIRegisterPill(bid);
+            }
+        }
+    });
+}
+
 static void WIInvalidatePill(NSString *bid) {
     void (^work)(void) = ^{
         id assertion = WIAssertions[bid];
@@ -577,10 +601,16 @@ static NSString *WIBundleIDOfRequest(id request) {
 %hook SBPrototypeAdvancedActivityElementViewProvider
 
 // 框架下发呈现模式：mode=2 药丸显示（v1.0.4 实测）
+// v1.2.5：非我们元素收到 mode=0 reason=4 = 原生 alert 岛收起 → 冲刷 pending 注册（事件驱动上屏）
 - (void)setLayoutMode:(long long)mode reason:(long long)reason {
     %orig(mode, reason);
     NSString *bid = WIBidOf(self);
-    if (bid) WILog(@"NATIVE-EL setLayoutMode mode=%lld reason=%lld bid=%@", mode, reason, bid);
+    if (bid) {
+        if (mode == 2 && reason == 1) WILog(@"NATIVE-EL pill UP bid=%@", bid);   // 只记状态变化点
+        else if (mode == 0 && reason == 4) WILog(@"NATIVE-EL pill DOWN bid=%@", bid);
+        return;
+    }
+    if (mode == 0 && reason == 4) WIFlushPendingPills(); // 原生 alert 收起 → 常驻立刻上屏
 }
 
 // 药丸（最小态）视图：图标 + 计数（直接返回自己的紧凑视图，v1.1.0 实测药丸由 leading+trailing 拼成）
@@ -703,7 +733,9 @@ static NSString *WIBundleIDOfRequest(id request) {
             return;
         }
 
-        // 关键时序：延迟等原生 alert 岛收起后再常驻（默认 6s）+ 等 SB 完全启动（v1.2.1 闸门）
+        // v1.2.5：常驻上屏改事件驱动——原生 alert 岛收起（非我们元素收到 setLayoutMode mode=0
+        // reason=4，setLayoutMode hook 里触发 WIFlushPendingPills）即上屏，不再死等固定秒数。
+        // 这里的定时器只作兜底（alert 收起事件丢失/通知未弹 banner 时最多等 kWIDelayKey 秒，默认 6s）。
         NSNumber *d = [[NSUserDefaults standardUserDefaults] objectForKey:kWIDelayKey];
         NSTimeInterval delay = d ? [d doubleValue] : 6.0;
         if (delay < 1.0) delay = 1.0;
@@ -729,7 +761,6 @@ static NSString *WIBundleIDOfRequest(id request) {
                    dispatch_get_main_queue(), ^{
         WISBReady = YES;
         WILog(@"SB ready gate OPEN");
-        WIArmFrontAppKVO();
     });
 }
 
@@ -750,8 +781,11 @@ static NSString *WIBundleIDOfRequest(id request) {
             id ci = WITrySel(self, @"clientIdentity");
             bid = WIStrSel(ci, @"bundleIdentifier");
         }
-        WILog(@"SCENE activated bid=%@", bid);
-        if (bid.length) WIInvalidatePill(bid);
+        // v1.2.5：不再逐次打日志（respring 后固定打 6+ 条全是 bid=null 的噪音）；bid 命中才记
+        if (bid.length) {
+            WILog(@"SCENE activated bid=%@", bid);
+            WIInvalidatePill(bid);
+        }
     } @catch (id e) { WILog(@"FBScene activate exception: %@", e); }
     return ret;
 }
@@ -767,5 +801,5 @@ static NSString *WIBundleIDOfRequest(id request) {
     WIIconCache  = [NSMutableDictionary dictionary];
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
-    WILog(@"=== NotificationIslandPersist v1.2.4 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.5 loaded, springboard pid=%d ===", getpid());
 }
