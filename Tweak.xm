@@ -860,6 +860,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIFetching   = [NSMutableSet set];
     WIFailedBIDs = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WIForbiddenBids = [NSSet setWithArray:@[ @"com.apple.shortcuts", @"com.github.stormbreaker.prod", @"com.apple.Health" ]]; // v1.2.22：禁上岛黑名单（快捷指令+GitHub+健康，后续接设置页）
+    WIForbiddenBids = [NSSet setWithArray:@[ @"com.apple.shortcuts", @"com.github.stormbreaker.prod", @"com.apple.Health", @"com.apple.ReplayKitNotifications" ]]; // v1.2.22：禁上岛黑名单（快捷指令+GitHub+健康，后续接设置页）
     WILog(@"=== NotificationIslandPersist v1.2.24 loaded, springboard pid=%d ===", getpid());
 }
