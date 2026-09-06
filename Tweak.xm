@@ -1,22 +1,23 @@
-// NotificationIslandPersist v1.1.0
-// 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（App 图标 + 未读计数）；打开对应 App 即下屏。
-// 注入目标：com.apple.springboard
+// NotificationIslandPersist v1.2.0
+// 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
+// 打开对应 App 即下屏（KVO frontmostApplication）。注入目标：com.apple.springboard
 //
 // ============================ 路线（v1.0.4 实测坐实，勿改）============================
 // 直接实例化 SpringBoard 自带的原生原型 activity 元素：
 //   SBPrototypeAdvancedActivityElementViewProvider（类级别协议齐全，框架必然认可）
-// v1.0.4 实测布局枚举值：pref=2 min=1 max=3；药丸呈现 = setLayoutMode mode=2 reason=1；
+// 实测布局枚举值：pref=2 min=1 max=3；药丸呈现 = setLayoutMode mode=2 reason=1；
 //   收起 = mode=0 reason=4；展开卡 = mode=3 reason=3。
 // 注册入口 = SBSystemApertureViewController.registerElement:（viewDidLoad 捕获实例）。
 //
-// v1.1.0 变更：
-//   1. 内容改为 App 图标 + 未读计数（按 App 各一个药丸，不再显示完整消息文本）
-//   2. 抗抑制：%new 给元素类加 shouldIgnoreSystemChromeSuppression 等（抖音隐藏状态栏场景）
-//   3. 打开 App 下屏：改 hook FBScene activateWithTransitionContext:（SBWorkspace 两个 hook
-//      在 v1.0.4 日志中证明从未命中，已删）
-//   4. 点击跳转：tap 时自己调 SBApplicationController launch（原生原型的 _activateApplication
-//      是给 demo 配置的，实测跳不动）
-//   5. 删冗余：fallback 自写元素类、Basic 类 hook、DUMP 诊断（v1.0.4 日志证明全部未命中）
+// v1.2.0 变更（全部按 v1.1.0 日志实锤照单改）：
+//   1. 图标修复：改用三参 +UIApplication _applicationIconImageForBundleIdentifier:format:scale:
+//      （DYN 实证；两参版 responds NO 导致 v1.1.0 ICON FAILED）+ LSApplicationProxy 兜底 + 每App缓存
+//   2. 点击跳 App：框架只发 event=0（v1.1.0 日志实测，event=1 从未出现），原生对 0 的默认行为是
+//      展开大岛 → 拦截 event=0 直接 launch+invalidate，不 %orig；删从未触发的 tap 手势
+//   3. 药丸内容：v1.1.0 实测药丸 = 原生 leadingView(star)+trailingView("Star Demo") 拼成，
+//      只换 minimalView 没用 → leading/trailing/minimal 三个全换自己的紧凑视图（左图标右计数）
+//   4. 打开 App 下屏：FBScene hook v1.1.0 实测未命中（0 条 SCENE 日志）已删 →
+//      改 KVO SBApplicationController.frontmostApplication（事件驱动，禁轮询）
 //
 // 诊断日志：/var/mobile/Library/Logs/NotifIslandPersist.log
 //   SSH 读： ssh root@192.168.3.156 'cat /rootfs/private/var/mobile/Library/Logs/NotifIslandPersist.log'
@@ -57,7 +58,6 @@ static void WILog(NSString *fmt, ...) {
 
 // ---------- 全局状态（per-App） ----------
 static char kWIOursKey;   // 标记"我们创建的元素" + 存 bundleID
-static char kWIPillKey;   // 元素 -> 我们造的药丸视图
 
 static id WIApertureVC = nil;                                          // SBSystemApertureViewController
 static NSMutableDictionary<NSString *, id> *WIElements = nil;          // bid -> element
@@ -109,55 +109,113 @@ static void WILaunchApp(NSString *bid) {
     } @catch (id e) { WILog(@"launch exception: %@", e); }
 }
 
-// ---------- App 图标获取（多路径，失败返回 nil 用占位） ----------
+// ---------- App 图标获取（v1.2.0：按 DYN 实证路径重写 + 每App缓存，防日志/取图风暴） ----------
+static NSMutableDictionary<NSString *, UIImage *> *WIIconCache = nil;
 static UIImage *WIIconForBID(NSString *bid) {
     if (!bid || [bid isEqualToString:@"unknown"]) return nil;
-    // 路径1：UIApplication 私有类方法（UIKitCore.h:22261 确认存在）
+    UIImage *cached = WIIconCache[bid];
+    if (cached) return cached;
+
+    UIImage *img = nil;
+    // 路径1（DYN 实证）：UIApplication +_applicationIconImageForBundleIdentifier:format:scale:
+    //   （UIKitCore.h:22262；两参版 v1.1.0 实测 responds NO，故 ICON FAILED）
     Class uc = NSClassFromString(@"UIApplication");
-    SEL s1 = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:");
+    SEL s1 = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
     if (uc && [uc respondsToSelector:s1]) {
         @try {
-            id img = ((id (*)(id, SEL, id, id))objc_msgSend)(uc, s1, bid, nil);
-            if ([img isKindOfClass:[UIImage class]]) {
-                WILog(@"ICON via UIApplication path ok bid=%@", bid);
-                return img;
+            img = ((id (*)(id, SEL, id, id, id))objc_msgSend)(uc, s1, bid, nil, @2);
+            if (![img isKindOfClass:[UIImage class]])
+                img = ((id (*)(id, SEL, id, id, id))objc_msgSend)(uc, s1, bid, nil, @3);
+        } @catch (id e) { img = nil; }
+    }
+    // 路径2（DYN 兜底同款）：LSApplicationProxy -> iconDataForVariant: -> imageWithData:
+    if (!img) {
+        @try {
+            id proxy = WITrySel(NSClassFromString(@"LSApplicationProxy"), @"applicationProxyForIdentifier:") ?: WITrySel(NSClassFromString(@"LSApplicationProxy"), @"applicationProxyForBundleIdentifier:");
+            if (proxy) {
+                NSData *data = WITrySel(proxy, @"iconDataForVariant:") ?: WITrySel(proxy, @"bestIconData");
+                if ([data isKindOfClass:[NSData class]]) img = [UIImage imageWithData:data];
             }
         } @catch (id e) {}
     }
-    // 路径2：SBIconController → iconModel → applicationIconForIdentifier: → iconImage
-    id ic = WITrySel(NSClassFromString(@"SBIconController"), @"sharedInstance");
-    id model = WITrySel(ic, @"iconModel");
-    if (model) {
-        SEL s2 = NSSelectorFromString(@"applicationIconForIdentifier:");
-        if ([model respondsToSelector:s2]) {
-            @try {
-                id appIcon = ((id (*)(id, SEL, id))objc_msgSend)(model, s2, bid);
-                id img = WITrySel(appIcon, @"iconImage");
-                if ([img isKindOfClass:[UIImage class]]) {
-                    WILog(@"ICON via SBIconModel path ok bid=%@", bid);
-                    return img;
-                }
-            } @catch (id e) {}
+    // 路径3：SBIconController.sharedInstance.iconModel -> applicationIconForIdentifier: -> generateIconImage
+    if (!img) {
+        id ic = WITrySel(NSClassFromString(@"SBIconController"), @"sharedInstance");
+        id model = WITrySel(ic, @"iconModel");
+        if (model) {
+            SEL s2 = NSSelectorFromString(@"applicationIconForIdentifier:");
+            if ([model respondsToSelector:s2]) {
+                @try {
+                    id appIcon = ((id (*)(id, SEL, id))objc_msgSend)(model, s2, bid);
+                    img = WITrySel(appIcon, @"generateIconImage:") ?: WITrySel(appIcon, @"iconImage");
+                } @catch (id e) {}
+            }
         }
     }
-    WILog(@"ICON FAILED all paths bid=%@", bid);
+    if ([img isKindOfClass:[UIImage class]]) {
+        WIIconCache[bid] = img;
+        WILog(@"ICON ok bid=%@ via cache-miss path", bid);
+        return img;
+    }
+    // 只在首次失败打日志（防刷屏），成功后不再进这里
+    static NSMutableSet *WIFailedBIDs = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ WIFailedBIDs = [NSMutableSet set]; });
+    if (![WIFailedBIDs containsObject:bid]) {
+        [WIFailedBIDs addObject:bid];
+        WILog(@"ICON FAILED all paths bid=%@", bid);
+    }
     return nil;
 }
 
-// 点击手势入口（视图反查 bid → 跳 App + 下屏清零）
-// @interface 须在 WIBuildPillView 之前声明（其内部要引用 [WIPillTapHandler shared]）
-@interface WIPillTapHandler : NSObject
-+ (instancetype)shared;
-- (void)handleTap:(UIGestureRecognizer *)gr;
-@end
+// ---------- 药丸视图（图标 + 计数；点击由框架 handleElementViewEvent 承接，勿加手势） ----------
+static char kWILeadingKey;  // 元素 -> leading（图标）视图
+static char kWITrailingKey; // 元素 -> trailing（计数）视图
 
-// ---------- 药丸视图（图标 + 计数） ----------
+// leading：来源 App 图标（32x32，无内容时蓝点占位）
+static UIView *WIBuildIconView(NSString *bid) {
+    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 32, 32)];
+    container.backgroundColor = [UIColor clearColor];
+    container.clipsToBounds = YES;
+    UIImage *icon = WIIconForBID(bid);
+    if (icon) {
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(4, 4, 24, 24)];
+        iv.image = icon;
+        iv.contentMode = UIViewContentModeScaleAspectFit;
+        iv.layer.cornerRadius = 5.5;
+        iv.clipsToBounds = YES;
+        [container addSubview:iv];
+    } else {
+        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(11, 11, 10, 10)];
+        dot.backgroundColor = [UIColor systemBlueColor];
+        dot.layer.cornerRadius = 5;
+        [container addSubview:dot];
+    }
+    return container;
+}
+
+// trailing：未读计数（等宽数字，紧凑自适应）
+static UIView *WIBuildCountView(NSString *bid) {
+    NSInteger count = [WICounts[bid] integerValue];
+    if (count < 1) count = 1;
+    NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
+    CGFloat w = 20.0 + ([text length] > 2 ? 12.0 : 0.0);
+
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, w, 32)];
+    lb.textColor = [UIColor whiteColor];
+    lb.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
+    lb.text = text;
+    lb.tag = 99;
+    lb.textAlignment = NSTextAlignmentLeft;
+    return lb;
+}
+
+// minimal：图标+计数一体（药丸主体）
 static UIView *WIBuildPillView(NSString *bid) {
     NSInteger count = [WICounts[bid] integerValue];
     if (count < 1) count = 1;
-    NSString *unknown = ([bid isEqualToString:@"unknown"]) ? @"●" :
-                        [NSString stringWithFormat:@"%ld", (long)count];
-    CGFloat w = 64.0 + ([unknown length] > 2 ? 10.0 : 0.0);
+    NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
+    CGFloat w = 60.0 + ([text length] > 2 ? 12.0 : 0.0);
 
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 32)];
     container.backgroundColor = [UIColor blackColor];
@@ -183,18 +241,14 @@ static UIView *WIBuildPillView(NSString *bid) {
         dot.tag = 101;
         [container addSubview:dot];
     }
-    x += 24;
+    x += 26;
 
     UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, w - x - 8, 32)];
     lb.textColor = [UIColor whiteColor];
     lb.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
-    lb.text = unknown;
+    lb.text = text;
     lb.tag = 99;
     [container addSubview:lb];
-
-    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:[WIPillTapHandler shared]
-                                                                          action:@selector(handleTap:)];
-    [container addGestureRecognizer:tap];
 
     return container;
 }
@@ -206,24 +260,31 @@ static void WIUpdatePill(NSString *bid) {
     if (lb) lb.text = [NSString stringWithFormat:@"%ld", (long)[WICounts[bid] integerValue]];
 }
 
-@implementation WIPillTapHandler
-+ (instancetype)shared {
-    static WIPillTapHandler *h = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ h = [[WIPillTapHandler alloc] init]; });
-    return h;
+// ---------- 前台 App 监听（v1.2.0：KVO 事件驱动；FBScene hook v1.1.0 实测未命中已删） ----------
+@interface WIFrontAppWatcher : NSObject
+- (void)start;
+@end
+@implementation WIFrontAppWatcher
+- (void)start {
+    id ctrl = WITrySel(NSClassFromString(@"SBApplicationController"), @"sharedInstance");
+    if (!ctrl) { WILog(@"KVO: no SBApplicationController"); return; }
+    @try {
+        [ctrl addObserver:self forKeyPath:@"frontmostApplication"
+                  options:NSKeyValueObservingOptionNew context:NULL];
+        WILog(@"KVO armed on frontmostApplication");
+    } @catch (id e) { WILog(@"KVO arm exception: %@", e); }
 }
-- (void)handleTap:(UIGestureRecognizer *)gr {
-    NSString *bid = nil;
-    for (NSString *k in WIPillViews) {
-        if (WIPillViews[k] == gr.view) { bid = k; break; }
-    }
-    WILog(@"tap on pill bid=%@", bid);
-    if (!bid) return;
-    WILaunchApp(bid);
-    WIInvalidatePill(bid); // 点开了就下屏清零
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)obj
+                        change:(NSDictionary *)change context:(void *)ctx {
+    id front = change[NSKeyValueChangeNewKey];
+    if (![front isKindOfClass:[NSObject class]] || front == [NSNull null]) return;
+    NSString *bid = WIStrSel(front, @"bundleIdentifier");
+    if (![bid length]) return;
+    WILog(@"FRONT changed bid=%@", bid);
+    dispatch_async(dispatch_get_main_queue(), ^{ WIInvalidatePill(bid); });
 }
 @end
+static WIFrontAppWatcher *WIFrontWatcher = nil;
 
 // ---------- aperture controller ----------
 static NSString *WIFrontmostBundleID(void) {
@@ -319,8 +380,7 @@ static NSString *WIBundleIDOfRequest(id request) {
     if (bid) WILog(@"NATIVE-EL setLayoutMode mode=%lld reason=%lld bid=%@", mode, reason, bid);
 }
 
-// 药丸（最小态）视图：图标 + 计数
-// 视图统一存 WIPillViews[bid]（与 WIUpdatePill/handleTap 同一真源，避免更新到未显示的副本）
+// 药丸（最小态）视图：图标 + 计数（直接返回自己的紧凑视图，v1.1.0 实测药丸由 leading+trailing 拼成）
 - (id)minimalView {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
@@ -330,47 +390,34 @@ static NSString *WIBundleIDOfRequest(id request) {
         v = WIBuildPillView(bid);
         WIPillViews[bid] = v;
     }
-    objc_setAssociatedObject(self, &kWIPillKey, v, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     WILog(@"NATIVE-EL minimalView provided bid=%@", bid);
     return v;
 }
 
-// 展开态左右段（mode=3）：leading = 图标，trailing = "N 条新消息"
+// 药丸左段：来源 App 图标（v1.2.0：直接返回自己视图，替换原生 star）
 - (id)leadingView {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
-    id origView = %orig;
-    if ([origView isKindOfClass:[UIView class]] && ((UIView *)origView).subviews.count == 0) {
-        UIImage *icon = WIIconForBID(bid);
-        if (icon) {
-            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(2, 2, 24, 24)];
-            iv.image = icon;
-            iv.contentMode = UIViewContentModeScaleAspectFit;
-            iv.layer.cornerRadius = 6;
-            iv.clipsToBounds = YES;
-            [(UIView *)origView addSubview:iv];
-        }
+    UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
+    if (!v) {
+        v = WIBuildIconView(bid);
+        objc_setAssociatedObject(self, &kWILeadingKey, v, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    return origView;
+    return v;
 }
 
+// 药丸右段：未读计数（v1.2.0：直接返回自己视图，替换原生 "Star Demo" 文字）
 - (id)trailingView {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
-    id origView = %orig;
-    if ([origView isKindOfClass:[UIView class]]) {
-        UIView *ov = (UIView *)origView;
-        UILabel *lb = (UILabel *)[ov viewWithTag:99];
-        if (!lb) {
-            lb = [[UILabel alloc] initWithFrame:ov.bounds];
-            lb.textColor = [UIColor whiteColor];
-            lb.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-            lb.tag = 99;
-            [ov addSubview:lb];
-        }
-        lb.text = [NSString stringWithFormat:@"%ld 条新消息", (long)[WICounts[bid] integerValue]];
+    UILabel *lb = objc_getAssociatedObject(self, &kWITrailingKey);
+    if (!lb) {
+        lb = (UILabel *)WIBuildCountView(bid);
+        objc_setAssociatedObject(self, &kWITrailingKey, lb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    return origView;
+    lb.text = ([bid isEqualToString:@"unknown"]) ? @"●" :
+              [NSString stringWithFormat:@"%ld", (long)MAX(1, (long)[WICounts[bid] integerValue])];
+    return lb;
 }
 
 // 唯一标识
@@ -386,18 +433,17 @@ static NSString *WIBundleIDOfRequest(id request) {
     return %orig;
 }
 
-// 点击事件：tap 跳 App（自己 launch，不依赖原型 demo 的 _activateApplication）
+// 点击事件（v1.1.0 日志实测：框架只发 event=0，原生原型对 0 的默认行为是展开大岛）
+// v1.2.0：拦截 event=0 → 跳 App + 下屏，return YES 不走 %orig（阻止展开）
 - (BOOL)handleElementViewEvent:(long long)event {
     NSString *bid = WIBidOf(self);
     if (bid) {
         WILog(@"NATIVE-EL handleElementViewEvent=%lld bid=%@", event, bid);
-        if (event == 1) { // tap（实测 event=0 是 touch-down/展开）
-            dispatch_async(dispatch_get_main_queue(), ^{
-                WILaunchApp(bid);
-                WIInvalidatePill(bid);
-            });
-            return YES;
-        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            WILaunchApp(bid);
+            WIInvalidatePill(bid);
+        });
+        return YES;
     }
     return %orig(event);
 }
@@ -466,33 +512,13 @@ static NSString *WIBundleIDOfRequest(id request) {
 
 %end
 
-// ---------- 打开 App 即下屏（v1.1.0：FBScene activate，替换未命中的 SBWorkspace hook） ----------
-%hook FBScene
-
-- (id)activateWithTransitionContext:(id)context {
-    id ret = %orig;
-    @try {
-        // FBScene → sceneID(FBSceneIdentity).bundleIdentifier → sb_bundleIdentifierWithFallback
-        NSString *bid = nil;
-        id sceneID = WITrySel(self, @"sceneID");
-        bid = WIStrSel(sceneID, @"bundleIdentifier");
-        if (!bid.length) bid = WIStrSel(self, @"sb_bundleIdentifierWithFallback");
-        if (!bid.length) {
-            id ci = WITrySel(self, @"clientIdentity");
-            bid = WIStrSel(ci, @"bundleIdentifier");
-        }
-        WILog(@"SCENE activated bid=%@", bid);
-        if (bid.length) WIInvalidatePill(bid);
-    } @catch (id e) { WILog(@"FBScene activate exception: %@", e); }
-    return ret;
-}
-
-%end
-
 %ctor {
     WIElements   = [NSMutableDictionary dictionary];
     WIAssertions = [NSMutableDictionary dictionary];
     WICounts     = [NSMutableDictionary dictionary];
     WIPillViews  = [NSMutableDictionary dictionary];
-    WILog(@"=== NotificationIslandPersist v1.1.0 loaded, springboard pid=%d ===", getpid());
+    WIIconCache  = [NSMutableDictionary dictionary];
+    WIFrontWatcher = [[WIFrontAppWatcher alloc] init];
+    [WIFrontWatcher start]; // KVO frontmostApplication：打开 App 即下屏（v1.1.0 FBScene hook 未命中已删）
+    WILog(@"=== NotificationIslandPersist v1.2.0 loaded, springboard pid=%d ===", getpid());
 }
