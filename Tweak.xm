@@ -117,7 +117,6 @@ static void WILaunchApp(NSString *bid) {
 }
 
 // ---------- App 图标获取（v1.2.0：按 DYN 实证路径重写 + 每App缓存，防日志/取图风暴） ----------
-static NSMutableDictionary<NSString *, UIImage *> *WIIconCache = nil;
 static UIImage *WIIconForBID(NSString *bid) {
     if (!bid || [bid isEqualToString:@"unknown"]) return nil;
     UIImage *cached = WIIconCache[bid];
