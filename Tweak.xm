@@ -254,7 +254,7 @@ static UIImage *WIRenderIconFromAppIcon(id appIcon, NSString *bid) {
     if (!sg || [sg numberOfArguments] < 3) return nil;
     const char *atype = [sg getArgumentTypeAtIndex:2];
     NSString *atypeStr = [NSString stringWithUTF8String:atype];
-    if ([atype hasPrefix:@"@"]) { // 万一是对象参数（dump 显示 (id)），记下编码再放弃
+    if (atype[0] == '@') { // 万一是对象参数（dump 显示 (id)），记下编码再放弃
         WILog(@"ICON render arg-is-object type=%@ bid=%@", atypeStr, bid);
         return nil;
     }
