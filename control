@@ -1,8 +1,8 @@
 Package: com.huhansibuxin.notificationislandpersist
 Name: NotificationIslandPersist
-Version: 1.0.3
+Version: 1.0.4
 Architecture: iphoneos-arm64
-Description: 所有通知在原生灵动岛显示结束后续命为常驻小药丸；打开对应 App 即自动下屏。不干扰原生前几秒显示。v1.0.3: 按 DYN(唯一能常驻的参照)补齐 scene/layoutAxis/布局失效通知/sizeThatFits 尺寸协商；布局模式改用 hook 原生 SBNoticePresentableElement 实测值(不再猜枚举)；扩展 TRACE 诊断。
+Description: 所有通知在原生灵动岛显示结束后续命为常驻小药丸；打开对应 App 即自动下屏。v1.0.4 重大转向：直接实例化 SpringBoard 自带原生原型 activity 元素(类级别协议齐全,框架必然认可,修复自写元素注册成功却不呈现的根因：class_conformsToProtocol 类级别判定)；自写元素仅作回退并 class_addProtocol 类级别补协议；附布局数值与现存岛元素诊断 dump。
 Maintainer: huhansibuxin
 Author: huhansibuxin
 Section: Tweaks
