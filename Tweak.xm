@@ -303,7 +303,7 @@ static UIImage *WIFetchIconSync(NSString *bid) {
                     // 诊断：data 拿到了但解不成图——看长度和头部魔数判断数据格式
                     NSUInteger len = [data length];
                     NSMutableString *hex = [NSMutableString string];
-                    const unsigned char *bytes = [data bytes];
+                    const unsigned char *bytes = (const unsigned char *)[data bytes];
                     for (NSUInteger i = 0; i < len && i < 8; i++) [hex appendFormat:@"%02x", bytes[i]];
                     WILog(@"ICON pathB data-not-image len=%lu head=%@ bid=%@", (unsigned long)len, hex, bid);
                 }
