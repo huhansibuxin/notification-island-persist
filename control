@@ -1,8 +1,8 @@
 Package: com.huhansibuxin.notificationislandpersist
 Name: NotificationIslandPersist
-Version: 1.2.0
+Version: 1.2.1
 Architecture: iphoneos-arm64
-Description: 所有通知在原生灵动岛显示结束后续命为常驻小药丸(左App图标+右未读计数,紧凑小丸)。v1.2.0(全按 v1.1.0 日志实锤)：图标改三参 _applicationIconImageForBundleIdentifier:format:scale:(两参版不存在致 ICON FAILED)+LSApplicationProxy 兜底+缓存；点击=框架只发 event=0(原生默认展开大岛)→拦截直接跳App+下屏；leading/trailing/minimal 三视图全换自己的紧凑视图(原 star+Star Demo 替换)；打开App下屏=FBScene hook 未命中已删,改 KVO frontmostApplication(事件驱动)。
+Description: 所有通知在原生灵动岛显示结束后续命为常驻小药丸(左App图标+右未读计数)；点击跳App；打开App即下屏。v1.2.1 修复 v1.2.0 装载后 SB 启动挂死 watchdog 循环：①%ctor 极简化(KVO 装配挪到 captured+15s SB 就绪后) ②恢复 FBScene hook ③注册加 SB-ready 闸门(未就绪重试)。教训:SpringBoard 常驻 tweak %ctor 只做字典初始化,一切系统类查询/装配延后。
 Maintainer: huhansibuxin
 Author: huhansibuxin
 Section: Tweaks

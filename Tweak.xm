@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.0
+// NotificationIslandPersist v1.2.1
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏（KVO frontmostApplication）。注入目标：com.apple.springboard
 //
@@ -9,15 +9,20 @@
 //   收起 = mode=0 reason=4；展开卡 = mode=3 reason=3。
 // 注册入口 = SBSystemApertureViewController.registerElement:（viewDidLoad 捕获实例）。
 //
-// v1.2.0 变更（全部按 v1.1.0 日志实锤照单改）：
-//   1. 图标修复：改用三参 +UIApplication _applicationIconImageForBundleIdentifier:format:scale:
+// ⚠️ v1.2.0 挂死事故（2026-09-06 实测，勿重蹈）：
+//   v1.2.0 装载后 SB 启动挂死被 watchdog 杀，无限循环进不去桌面。崩溃报告证明：
+//   主线程 62 帧全在系统 shared cache、运行期功能代码（图标/视图/注册）从未执行 →
+//   凶手锁定在"加载期差异"。v1.2.1 修复：①%ctor 极简化（KVO 装配挪到 captured+15s）；
+//   ②恢复 FBScene hook（删 hook 也是加载期差异）；③注册加 SB-ready 闸门。
+//   教训：给 SpringBoard 常驻 tweak 的 %ctor 只做字典初始化，一切系统类查询/装配延后。
+//
+// v1.2.x 功能差异（相对 v1.1.0，均为运行期行为）：
+//   1. 图标：三参 +UIApplication _applicationIconImageForBundleIdentifier:format:scale:
 //      （DYN 实证；两参版 responds NO 导致 v1.1.0 ICON FAILED）+ LSApplicationProxy 兜底 + 每App缓存
 //   2. 点击跳 App：框架只发 event=0（v1.1.0 日志实测，event=1 从未出现），原生对 0 的默认行为是
-//      展开大岛 → 拦截 event=0 直接 launch+invalidate，不 %orig；删从未触发的 tap 手势
-//   3. 药丸内容：v1.1.0 实测药丸 = 原生 leadingView(star)+trailingView("Star Demo") 拼成，
-//      只换 minimalView 没用 → leading/trailing/minimal 三个全换自己的紧凑视图（左图标右计数）
-//   4. 打开 App 下屏：FBScene hook v1.1.0 实测未命中（0 条 SCENE 日志）已删 →
-//      改 KVO SBApplicationController.frontmostApplication（事件驱动，禁轮询）
+//      展开大岛 → 拦截 event=0 直接 launch+invalidate，不 %orig
+//   3. 药丸内容：leading/trailing/minimal 三个视图全换自己的紧凑视图（左图标右计数）
+//   4. 打开 App 下屏：KVO SBApplicationController.frontmostApplication（事件驱动，禁轮询）
 //
 // 诊断日志：/var/mobile/Library/Logs/NotifIslandPersist.log
 //   SSH 读： ssh root@192.168.3.156 'cat /rootfs/private/var/mobile/Library/Logs/NotifIslandPersist.log'
@@ -260,20 +265,13 @@ static void WIUpdatePill(NSString *bid) {
     if (lb) lb.text = [NSString stringWithFormat:@"%ld", (long)[WICounts[bid] integerValue]];
 }
 
-// ---------- 前台 App 监听（v1.2.0：KVO 事件驱动；FBScene hook v1.1.0 实测未命中已删） ----------
+// ---------- 前台 App 监听（v1.2.1：KVO 装配延迟到 SB 完全启动后；v1.2.0 在 %ctor 里装配
+//             是 SB 启动挂死 watchdog 循环的加载期差异之一，已挪出 %ctor） ----------
+static BOOL WIKVOArmed = NO;
+
 @interface WIFrontAppWatcher : NSObject
-- (void)start;
 @end
 @implementation WIFrontAppWatcher
-- (void)start {
-    id ctrl = WITrySel(NSClassFromString(@"SBApplicationController"), @"sharedInstance");
-    if (!ctrl) { WILog(@"KVO: no SBApplicationController"); return; }
-    @try {
-        [ctrl addObserver:self forKeyPath:@"frontmostApplication"
-                  options:NSKeyValueObservingOptionNew context:NULL];
-        WILog(@"KVO armed on frontmostApplication");
-    } @catch (id e) { WILog(@"KVO arm exception: %@", e); }
-}
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)obj
                         change:(NSDictionary *)change context:(void *)ctx {
     id front = change[NSKeyValueChangeNewKey];
@@ -285,6 +283,19 @@ static void WIUpdatePill(NSString *bid) {
 }
 @end
 static WIFrontAppWatcher *WIFrontWatcher = nil;
+
+static void WIArmFrontAppKVO(void) {
+    if (WIKVOArmed) return;
+    WIKVOArmed = YES;
+    if (!WIFrontWatcher) WIFrontWatcher = [[WIFrontAppWatcher alloc] init];
+    id ctrl = WITrySel(NSClassFromString(@"SBApplicationController"), @"sharedInstance");
+    if (!ctrl) { WILog(@"KVO: no SBApplicationController"); WIKVOArmed = NO; return; }
+    @try {
+        [ctrl addObserver:WIFrontWatcher forKeyPath:@"frontmostApplication"
+                  options:NSKeyValueObservingOptionNew context:NULL];
+        WILog(@"KVO armed on frontmostApplication");
+    } @catch (id e) { WILog(@"KVO arm exception: %@", e); WIKVOArmed = NO; }
+}
 
 // ---------- aperture controller ----------
 static NSString *WIFrontmostBundleID(void) {
@@ -484,16 +495,27 @@ static NSString *WIBundleIDOfRequest(id request) {
             return;
         }
 
-        // 关键时序：延迟等原生 alert 岛收起后再常驻（默认 6s）
+        // 关键时序：延迟等原生 alert 岛收起后再常驻（默认 6s）+ 等 SB 完全启动（v1.2.1 闸门）
         NSNumber *d = [[NSUserDefaults standardUserDefaults] objectForKey:kWIDelayKey];
         NSTimeInterval delay = d ? [d doubleValue] : 6.0;
         if (delay < 1.0) delay = 1.0;
 
         NSString *b = bid;
+        __block int retries = 0;
+        __block void (^wiTryRegister)(void) = nil;
+        wiTryRegister = ^{
+            if (WISBReady) {
+                WIRegisterPill(b);
+            } else if (retries++ < 12) {
+                // SB 未就绪：再等 5s 重试（防启动早期注册干扰，watchdog 挂死防御）
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), wiTryRegister);
+            } else {
+                WILog(@"SB never became ready, drop pill bid=%@", b);
+            }
+        };
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            WIRegisterPill(b);
-        });
+                       dispatch_get_main_queue(), wiTryRegister);
     } @catch (id e) {
         WILog(@"postNotificationRequest exception: %@", e);
     }
@@ -502,23 +524,54 @@ static NSString *WIBundleIDOfRequest(id request) {
 %end
 
 // ---------- 捕获 SBSystemApertureViewController ----------
+static BOOL WISBReady = NO; // SB 启动稳定闸门：captured 后 15s 置位，注册任务须等它
+
 %hook SBSystemApertureViewController
 
 - (void)viewDidLoad {
     %orig;
     WIApertureVC = self;
     WILog(@"captured SBSystemApertureViewController (class=%@)", NSStringFromClass([(id)self class]));
+    // v1.2.1：SB 完全启动后才装配 KVO / 放行注册（v1.2.0 在 %ctor 极早期装配实测引发启动挂死）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        WISBReady = YES;
+        WILog(@"SB ready gate OPEN");
+        WIArmFrontAppKVO();
+    });
+}
+
+%end
+
+// ---------- FBScene 激活（v1.2.1 恢复：v1.2.0 删除此 hook 属加载期差异，实测疑似引发
+//             SB 启动挂死 watchdog 循环；命中与否不影响安全，命中即下屏） ----------
+%hook FBScene
+
+- (id)activateWithTransitionContext:(id)context {
+    id ret = %orig;
+    @try {
+        NSString *bid = nil;
+        id sceneID = WITrySel(self, @"sceneID");
+        bid = WIStrSel(sceneID, @"bundleIdentifier");
+        if (!bid.length) bid = WIStrSel(self, @"sb_bundleIdentifierWithFallback");
+        if (!bid.length) {
+            id ci = WITrySel(self, @"clientIdentity");
+            bid = WIStrSel(ci, @"bundleIdentifier");
+        }
+        WILog(@"SCENE activated bid=%@", bid);
+        if (bid.length) WIInvalidatePill(bid);
+    } @catch (id e) { WILog(@"FBScene activate exception: %@", e); }
+    return ret;
 }
 
 %end
 
 %ctor {
+    // v1.2.1：极简 %ctor——只初始化字典（v1.2.0 在此装配 KVO/创建 watcher 实测疑似挂死 SB）
     WIElements   = [NSMutableDictionary dictionary];
     WIAssertions = [NSMutableDictionary dictionary];
     WICounts     = [NSMutableDictionary dictionary];
     WIPillViews  = [NSMutableDictionary dictionary];
     WIIconCache  = [NSMutableDictionary dictionary];
-    WIFrontWatcher = [[WIFrontAppWatcher alloc] init];
-    [WIFrontWatcher start]; // KVO frontmostApplication：打开 App 即下屏（v1.1.0 FBScene hook 未命中已删）
-    WILog(@"=== NotificationIslandPersist v1.2.0 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.1 loaded, springboard pid=%d ===", getpid());
 }
