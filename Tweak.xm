@@ -55,6 +55,12 @@ static NSMutableDictionary<NSString *, NSDate *> *WILastSeen = nil; // bundleID 
 static dispatch_queue_t WILockQueue = NULL;
 static id WIApertureVC = nil; // 捕获的 SBSystemApertureViewController 实例（DYN 验证过的注册入口）
 
+// 从"能跑的原生通知上岛元素"身上抓真实布局模式取值（SAUILayoutMode 枚举不在 class-dump 里）
+// -1 = 还没抓到；抓到后我们的元素直接沿用，避免猜枚举值
+static long long gNativePrefMode = -1;
+static long long gNativeMinMode  = -1;
+static long long gNativeMaxMode  = -1;
+
 static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数，默认 6.0
 
 // ---------- 常驻药丸 element ----------
@@ -68,6 +74,8 @@ static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数
     BOOL _suppressed;
     BOOL _valid;
     id _layoutHost;
+    id _scene;                      // DYN 实证：元素需绑定 scene
+    unsigned long long _layoutAxis; // DYN 实证：layoutAxis
 }
 @property (nonatomic, copy) NSString *elementIdentifier;
 @property (nonatomic, copy) NSString *bundleIdentifier;
@@ -148,12 +156,20 @@ static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数
 // 注意：elementIdentifier / elementHost 不手写存取器，交给属性自动合成 ivar，
 // 否则同时实现 getter+setter 时编译器不合成 _elementIdentifier/_elementHost 导致编译失败
 
-- (long long)preferredLayoutMode { return _preferredLayoutMode; }
+// 布局模式：优先沿用"原生通知上岛元素 SBNoticePresentableElement"的实测取值。
+// SAUILayoutMode 枚举不在 class-dump 里，只能运行时抓；药丸态 = 原生元素支持的最小模式。
+- (long long)preferredLayoutMode {
+    return (gNativeMinMode >= 0) ? gNativeMinMode : _preferredLayoutMode;
+}
 - (long long)layoutMode { return _layoutMode; }
-- (long long)minimumSupportedLayoutMode { return _minimumSupportedLayoutMode; }
-- (long long)maximumSupportedLayoutMode { return _maximumSupportedLayoutMode; }
+- (long long)minimumSupportedLayoutMode {
+    return (gNativeMinMode >= 0) ? gNativeMinMode : _minimumSupportedLayoutMode;
+}
+- (long long)maximumSupportedLayoutMode {
+    return (gNativeMaxMode >= 0) ? gNativeMaxMode : _maximumSupportedLayoutMode;
+}
 
-// 框架下发实际布局模式时打日志，用于校准 SAUILayoutMode 枚举的真实取值
+// 框架下发实际布局模式时打日志（v1.0.2 从没被调用 → 元素卡在未呈现状态）
 - (void)setLayoutMode:(long long)mode reason:(long long)reason {
     WILog(@"TRACE setLayoutMode: mode=%lld reason=%lld", mode, reason);
     _layoutMode = mode;
@@ -162,6 +178,46 @@ static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数
 - (void)setLayoutHost:(id)host {
     _layoutHost = host;
     WILog(@"TRACE setLayoutHost: %@", host ? NSStringFromClass([host class]) : @"nil");
+}
+
+// ---- DYN 实证：元素需绑定 scene / layoutAxis ----
+- (id)scene { return _scene; }
+- (void)setScene:(id)s {
+    _scene = s;
+    WILog(@"TRACE setScene: %@", s ? NSStringFromClass([s class]) : @"nil");
+}
+- (unsigned long long)layoutAxis { return _layoutAxis; }
+- (void)setLayoutAxis:(unsigned long long)a { _layoutAxis = a; }
+
+// ---- 布局偏好失效通知（DYN 实测符号）----
+- (void)preferredLayoutModeDidInvalidateForLayoutSpecifier:(id)specifier {
+    WILog(@"TRACE preferredLayoutModeDidInvalidateForLayoutSpecifier:");
+}
+- (void)preferredEdgeOutsetsDidInvalidateForLayoutSpecifier:(id)specifier {
+    WILog(@"TRACE preferredEdgeOutsetsDidInvalidateForLayoutSpecifier:");
+}
+
+// ---- 尺寸协商：返回真实尺寸，避免框架量到 0×0 导致药丸不可见 ----
+// 注意：结构体返回值绝不能靠 forwardInvocation 兜底（会拿到未初始化的垃圾值）
+- (CGSize)sizeThatFitsSize:(CGSize)size forProvidedView:(UIView *)view inLayoutMode:(long long)mode {
+    WILog(@"TRACE sizeThatFitsSize:forProvidedView:inLayoutMode:%lld", mode);
+    CGSize s = view ? view.bounds.size : CGSizeZero;
+    if (s.width <= 0.0) s.width = 120.0;
+    if (s.height <= 0.0) s.height = 36.0;
+    return s;
+}
+
+- (NSDirectionalEdgeInsets)preferredEdgeOutsetsForLayoutMode:(long long)mode
+                                            suggestedOutsets:(NSDirectionalEdgeInsets)suggested
+                                              maximumOutsets:(NSDirectionalEdgeInsets)maximum {
+    return suggested;
+}
+
+- (void)layoutHostContainerViewDidLayoutSubviews:(id)containerView {
+    WILog(@"TRACE layoutHostContainerViewDidLayoutSubviews:");
+}
+- (void)layoutHostContainerViewWillLayoutSubviews:(id)containerView {
+    WILog(@"TRACE layoutHostContainerViewWillLayoutSubviews:");
 }
 
 // ⭐ 关键（原生 SBNoticePresentableElement / CallAssist 实证）：
@@ -368,6 +424,20 @@ static void WIRegisterPersistentPill(NSString *bid, NSString *title, NSString *s
             el.subText = sub;
             el.elementHost = ctrl;   // 关键（DYN 实证）：host 必须 set 好元素才被 aperture 接管显示
 
+            // DYN 实证：元素还需绑定 scene，从 aperture VC 所在的 window 取
+            @try {
+                if ([ctrl isKindOfClass:[UIViewController class]]) {
+                    UIWindow *w = ((UIViewController *)ctrl).view.window;
+                    id ws = w ? w.windowScene : nil;
+                    if (ws) {
+                        el.scene = ws;
+                        WILog(@"scene set from aperture window: %@", NSStringFromClass([ws class]));
+                    } else {
+                        WILog(@"aperture VC has no windowScene (view.window=%@)", w);
+                    }
+                }
+            } @catch (id e) { WILog(@"scene capture exception: %@", e); }
+
             SEL regSel = NSSelectorFromString(@"registerElement:");
             if (![ctrl respondsToSelector:regSel]) {
                 WILog(@"aperture controller (%@) does not respond to registerElement:", NSStringFromClass([ctrl class]));
@@ -541,6 +611,41 @@ static void WIDiagnoseRequest(id request) {
     WIApertureVC = self;
     // 注意：self 是 Logos 前向声明的类，直接 [self class] 会报 "is a forward declaration"，需转 id
     WILog(@"captured SBSystemApertureViewController self=%@ (class=%@)", self, NSStringFromClass([(id)self class]));
+}
+
+%end
+
+// ---------- 抓原生通知上岛元素的真实布局模式取值（SAUILayoutMode 枚举校准） ----------
+// 这是 Apple 自己的元素实现，取值 100% 可信；我们的元素直接沿用它的最小模式(=药丸态)。
+// 只有老板那个"横幅灵动岛"插件走原生 notice 通道时才会触发。
+%hook SBNoticePresentableElement
+
+- (long long)preferredLayoutMode {
+    long long r = %orig;
+    gNativePrefMode = r;
+    WILog(@"NATIVE[Notice] preferredLayoutMode=%lld", r);
+    return r;
+}
+- (long long)minimumSupportedLayoutMode {
+    long long r = %orig;
+    gNativeMinMode = r;
+    WILog(@"NATIVE[Notice] minimumSupportedLayoutMode=%lld", r);
+    return r;
+}
+- (long long)maximumSupportedLayoutMode {
+    long long r = %orig;
+    gNativeMaxMode = r;
+    WILog(@"NATIVE[Notice] maximumSupportedLayoutMode=%lld", r);
+    return r;
+}
+- (void)setLayoutMode:(long long)mode reason:(long long)reason {
+    %orig(mode, reason);
+    WILog(@"NATIVE[Notice] setLayoutMode mode=%lld reason=%lld", mode, reason);
+}
+- (BOOL)hasAlertBehavior {
+    BOOL r = %orig;
+    WILog(@"NATIVE[Notice] hasAlertBehavior=%d", r);
+    return r;
 }
 
 %end
