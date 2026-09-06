@@ -59,6 +59,16 @@ static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数
 
 // ---------- 常驻药丸 element ----------
 @interface WIPersistentIslandElement : NSObject
+{
+    // 需要同时手写 getter+setter 的状态一律显式声明 ivar，
+    // 否则编译器不自动合成（v1.0.0 已踩过 _elementIdentifier 的坑）
+    long long _layoutMode;
+    long long _minimumSupportedLayoutMode;
+    long long _maximumSupportedLayoutMode;
+    BOOL _suppressed;
+    BOOL _valid;
+    id _layoutHost;
+}
 @property (nonatomic, copy) NSString *elementIdentifier;
 @property (nonatomic, copy) NSString *bundleIdentifier;
 @property (nonatomic, assign) long long preferredLayoutMode;
@@ -66,8 +76,13 @@ static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数
 @property (nonatomic, copy) NSString *titleText;
 @property (nonatomic, copy) NSString *subText;
 @property (nonatomic, strong) UIView *minimalView;
+@property (nonatomic, strong) UIView *leadingView;
+@property (nonatomic, strong) UIView *trailingView;
 @property (nonatomic, strong) UILabel *label;
+@property (nonatomic, strong) UILabel *trailingLabel;
+@property (nonatomic, strong) NSUUID *uniqueElementIdentifier;
 - (void)_tap;
+- (NSString *)_displayText;
 @end
 
 @implementation WIPersistentIslandElement
@@ -75,7 +90,13 @@ static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _preferredLayoutMode = 0; // 0 = minimal（小药丸）
+        _preferredLayoutMode = 0;               // 0 = minimal（小药丸）
+        _layoutMode = 0;
+        _minimumSupportedLayoutMode = 0;
+        _maximumSupportedLayoutMode = 2;        // 允许框架按需选模式（0..2），日志会打印实际下发的
+        _uniqueElementIdentifier = [NSUUID UUID];
+        _valid = YES;
+        _suppressed = NO;
     }
     return self;
 }
@@ -83,8 +104,11 @@ static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数
 // 让运行时认为我们遵循 System Aperture 相关协议（系统据此决定调用哪些方法）
 - (BOOL)conformsToProtocol:(Protocol *)protocol {
     NSString *n = NSStringFromProtocol(protocol);
-    NSArray *names = @[@"SAElement", @"SAElementIdentifying", @"SAActivityBehavior",
-                       @"SAUIElementViewProviding", @"SAUILayoutSpecifying", @"SAElementHosting"];
+    // 与原生 SBNoticePresentableElement / SBPrototypeBasicActivityElementViewProvider 对齐
+    NSArray *names = @[@"SAElement", @"SAElementIdentifying", @"SAElementViewProviding",
+                       @"SAActivityBehavior", @"SAUIElementViewProviding", @"SAUILayoutSpecifying",
+                       @"SAElementHosting", @"SAUILayoutHosting",
+                       @"SBSystemApertureContextProviding", @"SBSystemApertureSuppressible"];
     for (NSString *p in names) {
         if ([n isEqualToString:p]) return YES;
     }
@@ -99,6 +123,16 @@ static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数
     return [NSMethodSignature signatureWithObjCTypes:"@@:"];
 }
 - (void)forwardInvocation:(NSInvocation *)invocation {
+    // 追踪：把框架查询到、但我们没实现的方法打进日志（每种只打一次，防止刷屏）
+    // 下一轮据此把真正需要的方法补上，不再靠猜
+    static NSMutableSet *traced = nil;
+    if (!traced) traced = [NSMutableSet set];
+    NSString *selName = NSStringFromSelector([invocation selector]);
+    if (selName && ![traced containsObject:selName]) {
+        [traced addObject:selName];
+        WILog(@"TRACE unknown selector on element: %@ (retType=%s)",
+              selName, [[invocation methodSignature] methodReturnType]);
+    }
     // 对未知 SA 协议方法返回 nil/0，不崩溃
     const char *ret = [[invocation methodSignature] methodReturnType];
     if (ret[0] == 'Q' || ret[0] == 'q' || ret[0] == 'i' || ret[0] == 'I') {
@@ -115,24 +149,78 @@ static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数
 // 否则同时实现 getter+setter 时编译器不合成 _elementIdentifier/_elementHost 导致编译失败
 
 - (long long)preferredLayoutMode { return _preferredLayoutMode; }
+- (long long)layoutMode { return _layoutMode; }
+- (long long)minimumSupportedLayoutMode { return _minimumSupportedLayoutMode; }
+- (long long)maximumSupportedLayoutMode { return _maximumSupportedLayoutMode; }
+
+// 框架下发实际布局模式时打日志，用于校准 SAUILayoutMode 枚举的真实取值
+- (void)setLayoutMode:(long long)mode reason:(long long)reason {
+    WILog(@"TRACE setLayoutMode: mode=%lld reason=%lld", mode, reason);
+    _layoutMode = mode;
+}
+- (id)layoutHost { return _layoutHost; }
+- (void)setLayoutHost:(id)host {
+    _layoutHost = host;
+    WILog(@"TRACE setLayoutHost: %@", host ? NSStringFromClass([host class]) : @"nil");
+}
+
+// ⭐ 关键（原生 SBNoticePresentableElement / CallAssist 实证）：
+// 框架向 element 索要 viewProvider，再从 viewProvider 取视图。
+// 我们的 element 与 viewProvider 是同一个对象，所以两者都返回 self。
+// 缺了 viewProvider，注册能成功但永远拿不到视图 → 屏幕上什么都不显示（v1.0.1 的症状）。
+- (id)element { return self; }
+- (id)viewProvider { return self; }
 
 - (BOOL)hasActivityBehavior { return YES; }                 // 常驻关键：activity 不会自动 dismiss
+- (BOOL)hasAlertBehavior { return NO; }
 - (BOOL)isMinimalPresentationPossible { return YES; }       // 允许以小药丸态常驻
+- (BOOL)isValid { return _valid; }
+- (BOOL)isSuppressed { return _suppressed; }
+- (void)setSuppressed:(BOOL)s { _suppressed = s; }
+
+- (BOOL)preventsAutomaticDismissal { return YES; }          // 防止被自动收起（常驻）
+- (BOOL)preventsInteractiveDismissal { return NO; }
+- (BOOL)preventsSwipeToHide { return YES; }
+
+- (NSString *)clientIdentifier { return _bundleIdentifier ?: @"com.notifisland.persist"; }
+- (NSUUID *)uniqueElementIdentifier { return _uniqueElementIdentifier; }
+- (UIColor *)keyColor { return [UIColor whiteColor]; }
+- (BOOL)_canShowWhileLocked { return YES; }
+
+// 不抑制：锁屏 / 前台都不藏，保证常驻可见
+- (BOOL)shouldSuppressElementWhileOnCoversheet { return NO; }
+- (BOOL)shouldSuppressElementWhilePresentingAppWithBundleId:(id)bid { return NO; }
+- (BOOL)shouldIgnoreSystemChromeSuppression { return YES; }
+
+- (BOOL)handleElementViewEvent:(long long)event { return YES; }
+- (BOOL)acceptsFullScreenTransitionFromSceneWithIdentifier:(id)sid ofBundleId:(id)bid { return YES; }
+
+- (NSString *)_displayText {
+    NSString *t = _titleText ?: @"通知";
+    NSString *s = _subText ?: @"";
+    if ([s length]) return [NSString stringWithFormat:@"%@  %@", t, s];
+    return t;
+}
 
 - (UIView *)minimalView {
     if (_minimalView) return _minimalView;
 
-    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 200, 34)];
-    container.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.82];
-    container.layer.cornerRadius = 17;
+    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 180, 36)];
+    container.backgroundColor = [UIColor blackColor];
     container.userInteractionEnabled = YES;
     container.clipsToBounds = YES;
 
-    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(12, 0, 176, 34)];
+    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(8, 12, 12, 12)];
+    dot.backgroundColor = [UIColor systemBlueColor];
+    dot.layer.cornerRadius = 6;
+    dot.clipsToBounds = YES;
+    [container addSubview:dot];
+
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(26, 0, 148, 36)];
     label.textColor = [UIColor whiteColor];
-    label.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    label.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     label.lineBreakMode = NSLineBreakByTruncatingTail;
-    label.text = [NSString stringWithFormat:@"%@  %@", _titleText ?: @"通知", _subText ?: @""];
+    label.text = [self _displayText];
     [container addSubview:label];
     _label = label;
 
@@ -140,7 +228,41 @@ static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数
     [container addGestureRecognizer:tap];
 
     _minimalView = container;
+    WILog(@"TRACE minimalView created");
     return _minimalView;
+}
+
+// 药丸的左右两段（原生元素与 CallAssist 都提供，框架按布局模式取用）
+- (UIView *)leadingView {
+    if (_leadingView) return _leadingView;
+    UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 36, 36)];
+    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(10, 10, 16, 16)];
+    dot.backgroundColor = [UIColor systemBlueColor];
+    dot.layer.cornerRadius = 8;
+    dot.clipsToBounds = YES;
+    [v addSubview:dot];
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(_tap)];
+    [v addGestureRecognizer:tap];
+    _leadingView = v;
+    WILog(@"TRACE leadingView created");
+    return _leadingView;
+}
+
+- (UIView *)trailingView {
+    if (_trailingView) return _trailingView;
+    UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 150, 36)];
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 150, 36)];
+    label.textColor = [UIColor whiteColor];
+    label.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    label.text = [self _displayText];
+    [v addSubview:label];
+    _trailingLabel = label;
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(_tap)];
+    [v addGestureRecognizer:tap];
+    _trailingView = v;
+    WILog(@"TRACE trailingView created");
+    return _trailingView;
 }
 
 - (UIView *)detachedMinimalView {
@@ -149,9 +271,9 @@ static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数
 }
 
 - (void)updateText {
-    if (_label) {
-        _label.text = [NSString stringWithFormat:@"%@  %@", _titleText ?: @"通知", _subText ?: @""];
-    }
+    NSString *txt = [self _displayText];
+    if (_label) _label.text = txt;
+    if (_trailingLabel) _trailingLabel.text = txt;
 }
 
 - (void)_tap {
