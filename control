@@ -1,0 +1,9 @@
+Package: com.huhansibuxin.notificationislandpersist
+Name: NotificationIslandPersist
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: 所有通知在原生灵动岛显示结束后续命为常驻小药丸；打开对应 App 即自动下屏。不干扰原生前几秒显示。
+Maintainer: huhansibuxin
+Author: huhansibuxin
+Section: Tweaks
+Depends: ellekit
