@@ -588,26 +588,37 @@ static void WIObserveNeverUp(NSString *bid, NSString *why) {
         WIObserveCount[bid] = @(n);
         WILog(@"OBSERVE bid=%@ still never-UP (%@) count=%d", bid, why, n);
         if (n < 3) return;                                  // 前两次纯观察（框架事件可能带活）
-        // 限频：两次模拟消失至少隔 10s
+        // 限频：两次复活周期至少隔 10s
         double now = [NSDate date].timeIntervalSince1970;
         if (now - [WILastVCFake objectForKey:bid].doubleValue < 10.0) return;
         WILastVCFake[bid] = @(now);
-        // 模拟我们自己元素的 VC 消失（只动自己的，不 invalidate 不重注册）
+        // v1.2.14：自我复活 = 完整"关闭+重开"周期（管理器自己的失效→清除→重建管线）。
+        // v1.2.13 只通知 VC 消失不够——元素+断言还好挂在集合里，集合不变就不重建（日志实锤
+        // fake-disappear 后无 EVAL 爆发无 UP）。真 PiP 关闭链：断言失效→_addInvalidatedAssertion
+        // 登记→_compactElements 清除（集合收缩）→重建。对自己的元素走同一链，只动自己的。
         id el = WIElements[bid];
+        id as = WIAssertions[bid];
         id mgr = WIApertureManager;
-        if (!el || !mgr) { WILog(@"REVIVE-VC fake-disappear skipped (no element/manager) bid=%@", bid); return; }
-        SEL getVC = NSSelectorFromString(@"elementViewControllerForElement:");
-        SEL didDis = NSSelectorFromString(@"elementViewControllingDidDisappear:");
-        if (![mgr respondsToSelector:getVC] || ![mgr respondsToSelector:didDis]) {
-            WILog(@"REVIVE-VC fake-disappear unavailable (no sel) bid=%@", bid);
+        if (!el || !as || !mgr) { WILog(@"REVIVE-CYCLE skipped (no element/assertion/manager) bid=%@", bid); return; }
+        SEL addInv = NSSelectorFromString(@"_addInvalidatedAssertion:forElement:");
+        SEL compact = NSSelectorFromString(@"_compactElements");
+        if (![mgr respondsToSelector:addInv] || ![mgr respondsToSelector:compact]) {
+            WILog(@"REVIVE-CYCLE unavailable (no sel) bid=%@", bid);
             return;
         }
+        WILog(@"REVIVE-CYCLE close bid=%@ (invalidate+compact, count=%d)", bid, n);
         @try {
-            id vc = ((id (*)(id, SEL, id))objc_msgSend)(mgr, getVC, el);
-            if (!vc) { WILog(@"REVIVE-VC fake-disappear skipped (no vc yet) bid=%@", bid); return; }
-            WILog(@"REVIVE-VC fake-disappear bid=%@ vc=%@ (count=%d)", bid, NSStringFromClass([vc class]), n);
-            ((void (*)(id, SEL, id))objc_msgSend)(mgr, didDis, vc);
-        } @catch (id e) { WILog(@"REVIVE-VC fake-disappear exception: %@", e); }
+            ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, addInv, as, el);   // 关：登记失效断言
+            ((void (*)(id, SEL))objc_msgSend)(mgr, compact);                  // 清：集合收缩（=PiP 关闭的效果）
+        } @catch (id e) { WILog(@"REVIVE-CYCLE exception: %@", e); }
+        [WIAssertions removeObjectForKey:bid];
+        [WIElements removeObjectForKey:bid];
+        [WIPillViews removeObjectForKey:bid];
+        [WILastMode removeObjectForKey:bid];
+        [WIObserveCount removeObjectForKey:bid];
+        // 开：0.6s 后重新注册（=PiP 重开的效果）；WIRegisterPill 自带 8s 后 observe 检查
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ WIRegisterPill(bid); });
     });
 }
 
@@ -866,6 +877,24 @@ static NSString *WIBundleIDOfRequest(id request) {
     WILog(@"APERTURE-VC-DID-DISAPPEAR vc=%@", NSStringFromClass([(id)vc class]));
     return r;
 }
+// v1.2.14：元素断言失效 = 元素真正离场（PiP 关闭/通话结束的必经之路）——v1.2.12 探针
+// 实锤的"唯一能救活死元素"的框架动作就在这条链上。任何原生元素离场时给死元素排一次
+// 观察检查（不主动做任何事，等我们自己的复活周期 0.6s 后重注册）。只读打点+排观察。
+- (id)_elementAssertionDidInvalidate:(id)assertion {
+    id r = %orig;
+    @try {
+        WILog(@"APERTURE-ASSERT-INV class=%@", NSStringFromClass([(id)assertion class]));
+        if (WISBReady && WIAssertions.count) {
+            for (NSString *bid in WIAssertions) {
+                NSNumber *last = WILastMode[bid];
+                if (last && [last integerValue] == 2) continue;   // 活的，不碰
+                if ([WICounts[bid] integerValue] < 1) continue;
+                WIScheduleObserve(bid, 2.0, @"native-assertion-invalidate");
+            }
+        }
+    } @catch (id e) {}
+    return r;
+}
 %end
 
 // ---------- Hook 通知到达（只读，不改原生显示） ----------
@@ -962,5 +991,5 @@ static NSString *WIBundleIDOfRequest(id request) {
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WILog(@"=== NotificationIslandPersist v1.2.13 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.14 loaded, springboard pid=%d ===", getpid());
 }
