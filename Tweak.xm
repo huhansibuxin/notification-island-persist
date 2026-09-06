@@ -85,16 +85,13 @@ static void WILog(NSString *fmt, ...) {
 static char kWIOursKey;   // 标记"我们创建的元素" + 存 bundleID
 
 static id WIApertureVC = nil;                                          // SBSystemApertureViewController
-static id WIApertureManager = nil;                                     // 内部 SAUISystemApertureManager（v1.2.13：模拟 VC 消失用）
 static NSMutableDictionary<NSString *, id> *WIElements = nil;          // bid -> element
 static NSMutableDictionary<NSString *, id> *WIAssertions = nil;        // bid -> assertion
 static NSMutableDictionary<NSString *, NSNumber *> *WICounts = nil;    // bid -> 未读计数
 static NSMutableDictionary<NSString *, UIView *> *WIPillViews = nil;   // bid -> 药丸视图
 static NSMutableDictionary<NSString *, UIImage *> *WIIconCache = nil;  // bid -> 图标缓存
 static NSMutableDictionary<NSString *, NSNumber *> *WILastMode = nil;  // bid -> 我们元素最后的 layoutMode（2=可见 0=被压）
-static NSMutableDictionary<NSString *, NSNumber *> *WIReviveBusy = nil; // bid -> YES=该 bid 已有一条复活检查链在排队（去重防堆积）
-static NSMutableDictionary<NSString *, NSNumber *> *WIObserveCount = nil; // bid -> never-UP 观察累计次数（v1.2.13：第3次起触发模拟 VC 消失）
-static NSMutableDictionary<NSString *, NSNumber *> *WILastVCFake = nil;  // bid -> 上次模拟 VC 消失的时间戳（10s 限频）
+static NSMutableDictionary<NSString *, NSDate *> *WIBannerSeenAt = nil; // bid -> 最近一次 banner 通知到达时间（BBServer 去重窗口）
 static BOOL WISBReady = NO;                                            // SB 启动稳定闸门
 static NSString *const kWIDelayKey = @"NotifIslandPersistDelay";       // 延迟秒数，默认 2.0（v1.2.8）
 
@@ -489,19 +486,11 @@ static UIView *WIBuildPillView(NSString *bid) {
     return container;
 }
 
-static void WIScheduleObserve(NSString *bid, NSTimeInterval delay, NSString *why); // 前置声明（观察调度入口）
-
 static void WIUpdatePill(NSString *bid) {
     UIView *v = WIPillViews[bid];
     if (!v) return;
     UILabel *lb = (UILabel *)[v viewWithTag:99];
     if (lb) lb.text = [NSString stringWithFormat:@"%ld", (long)[WICounts[bid] integerValue]];
-    // v1.2.12：死元素检测——框架遗忘的元素（注册成功但从未 UP）收到新消息时只改计数没用，
-    // 但绝不能拆它重注册（v1.2.11 实机：拆的动作打断 Wetype PiP 呈现）→ 只排一次观察
-    NSNumber *last = WILastMode[bid];
-    if (WIAssertions[bid] && (!last || [last integerValue] != 2)) {
-        WIScheduleObserve(bid, 1.0, @"update on never-UP element");
-    }
 }
 
 // ---------- 前台 App 监听 ----------
@@ -552,101 +541,10 @@ static void WIRegisterPill(NSString *bid) {
                 // 视图不在此预建：由 minimalView hook 统一创建并存 WIPillViews[bid]
                 WILog(@"REGISTERED pill bid=%@ count=%@ assertionClass=%@",
                       bid, WICounts[bid], NSStringFromClass([assertion class]));
-                // v1.2.12：只观察不折腾——注册后如果被呈现期挂起（never UP），等框架自己的
-                // 元素事件（PiP/来电/音乐）刷新调度时带活；拆+重注册已证伪且会打断 PiP
-                WIScheduleObserve(bid, 8.0, @"registered");
             } else {
                 WILog(@"registerElement returned nil for bid=%@", bid);
             }
         } @catch (id e) { WILog(@"WIRegister exception: %@", e); }
-    });
-}
-
-// v1.2.12：零动作观察——v1.2.11 蹭车的"拆+重注册"实机证伪+有害：invalidate 死元素瞬间触发
-// aperture 元素切换 transition，正好砸在 Wetype PiP 呈现/录制上（老板：打断 PiP 语音转文字失败），
-// 而拆掉重注册的新元素照样不被调度（v1.2.9/10 已 12 轮实证）。主动重试链全部废除：
-// 死元素留在注册表不动，先纯观察给框架元素事件自愈的机会（v1.2.12 探针实证：Wetype PiP
-// 一直活着救不活——EVAL/LAYOUT 跑再多遍也带不动；关闭 PiP 再重新激活的一瞬间救活——
-// 11:03:46 APERTURE-VC-DID-DISAPPEAR(SAUIElementViewController) → 4s 后死元素 UP。唯一
-// 实证有效的自愈触发 = 元素 VC 消失引发的元素集合结构收缩 + VC 重建）。
-// v1.2.13（老板要求"自己能活，不蹭车"）：第 3 次观察仍 never-UP 就自己造这个条件——
-// 拿我们死元素自己的 VC 调 manager 的 elementViewControllingDidDisappear:，模拟它消失。
-// 只动我们自己元素的 VC 生命周期：不 invalidate assertion、不注册新元素、不碰 PiP/别的
-// 元素——不是蹭别人的车，是复制框架唯一实证有效的自愈动作到我们自己身上。
-static void WIObserveNeverUp(NSString *bid, NSString *why) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        WIReviveBusy[bid] = nil;                            // 观察执行，窗口关闭
-        if (!WISBReady) return;
-        if (!WIAssertions[bid]) return;                     // 已被清（用户打开 App/点击等）
-        NSNumber *last = WILastMode[bid];
-        if (last && [last integerValue] == 2) {             // 已上屏（框架事件带活了），计数清零
-            [WIObserveCount removeObjectForKey:bid];
-            return;
-        }
-        if ([WICounts[bid] integerValue] < 1) return;       // 无计数不管
-        int n = [[WIObserveCount objectForKey:bid] intValue] + 1;
-        WIObserveCount[bid] = @(n);
-        WILog(@"OBSERVE bid=%@ still never-UP (%@) count=%d", bid, why, n);
-        if (n < 3) return;                                  // 前两次纯观察（框架事件可能带活）
-        // 限频：两次复活周期至少隔 10s
-        double now = [NSDate date].timeIntervalSince1970;
-        if (now - [WILastVCFake objectForKey:bid].doubleValue < 10.0) return;
-        WILastVCFake[bid] = @(now);
-        // v1.2.14：自我复活 = 完整"关闭+重开"周期（管理器自己的失效→清除→重建管线）。
-        // v1.2.13 只通知 VC 消失不够——元素+断言还好挂在集合里，集合不变就不重建（日志实锤
-        // fake-disappear 后无 EVAL 爆发无 UP）。真 PiP 关闭链：断言失效→_addInvalidatedAssertion
-        // 登记→_compactElements 清除（集合收缩）→重建。对自己的元素走同一链，只动自己的。
-        id el = WIElements[bid];
-        id as = WIAssertions[bid];
-        id mgr = WIApertureManager;
-        if (!el || !as || !mgr) { WILog(@"REVIVE-CYCLE skipped (no element/assertion/manager) bid=%@", bid); return; }
-        SEL addInv = NSSelectorFromString(@"_addInvalidatedAssertion:forElement:");
-        SEL compact = NSSelectorFromString(@"_compactElements");
-        if (![mgr respondsToSelector:addInv] || ![mgr respondsToSelector:compact]) {
-            WILog(@"REVIVE-CYCLE unavailable (no sel) bid=%@", bid);
-            return;
-        }
-        WILog(@"REVIVE-CYCLE close bid=%@ (invalidate+compact, count=%d)", bid, n);
-        // v1.2.15：_addInvalidatedAssertion 只收 isValid=NO 的断言（v1.2.14 实机被拒收：
-        // "Invalidated assertion argument either missing, or valid ... isValid: YES"）。
-        // 正确顺序 = 先真正失效断言 → 登记失效 → compact 清除（集合收缩）→ 0.6s 后重开。
-        @try {
-            SEL inval = NSSelectorFromString(@"invalidateWithReason:layoutModeChangeReason:");
-            if ([as respondsToSelector:inval]) {
-                ((void (*)(id, SEL, id, long long))objc_msgSend)(as, inval, @"revive", (long long)0);
-                WILog(@"REVIVE-CYCLE assertion invalidated bid=%@", bid);
-            }
-        } @catch (id e) { WILog(@"REVIVE-CYCLE invalidate exception: %@", e); }
-        @try {
-            ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, addInv, as, el);   // 关：登记失效断言
-        } @catch (id e) { WILog(@"REVIVE-CYCLE add-inv exception: %@", e); }
-        @try {
-            ((void (*)(id, SEL))objc_msgSend)(mgr, compact);                  // 清：集合收缩（=PiP 关闭的效果）
-        } @catch (id e) { WILog(@"REVIVE-CYCLE compact exception: %@", e); }
-        [WIAssertions removeObjectForKey:bid];
-        [WIElements removeObjectForKey:bid];
-        [WIPillViews removeObjectForKey:bid];
-        [WILastMode removeObjectForKey:bid];
-        [WIObserveCount removeObjectForKey:bid];
-        // 开：0.6s 后重新注册（=PiP 重开的效果）；WIRegisterPill 自带 8s 后 observe 检查
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ WIRegisterPill(bid); });
-    });
-}
-
-// 观察调度入口（去重）：REGISTERED 后、死元素收到新消息、原生元素事件蹭车，都从这里进。
-static void WIScheduleObserve(NSString *bid, NSTimeInterval delay, NSString *why) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!WISBReady) return;
-        if (!WIAssertions[bid]) return;
-        NSNumber *last = WILastMode[bid];
-        if (last && [last integerValue] == 2) return;       // 已上屏
-        if ([WICounts[bid] integerValue] < 1) return;
-        if (WIReviveBusy[bid]) return;                      // 已有观察在排队
-        WIReviveBusy[bid] = @YES;
-        WILog(@"OBSERVE scheduled bid=%@ in %.0fs (%@)", bid, delay, why);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ WIObserveNeverUp(bid, why); });
     });
 }
 
@@ -694,9 +592,6 @@ static void WIInvalidatePill(NSString *bid) {
         [WIPillViews removeObjectForKey:bid];
         [WILastMode removeObjectForKey:bid];
         [WICounts removeObjectForKey:bid];
-        WIReviveBusy[bid] = nil;                            // v1.2.9：复活链随之终止
-        [WIObserveCount removeObjectForKey:bid];            // v1.2.13：计数清零
-        [WILastVCFake removeObjectForKey:bid];
         WILog(@"INVALIDATED pill bid=%@", bid);
     };
     // v1.2.4：主线程同步执行——框架高频询问 suppression 时同一帧内状态即清零，天然防重复触发
@@ -739,8 +634,6 @@ static NSString *WIBundleIDOfRequest(id request) {
             WILastMode[bid] = @(mode);
             if (mode == 2 && reason == 1) {
                 WILog(@"NATIVE-EL pill UP bid=%@", bid);
-                WIReviveBusy[bid] = nil;             // v1.2.9：已上屏，复活链自然终止
-                [WIObserveCount removeObjectForKey:bid];  // v1.2.13：计数清零
                 WIFlushPendingPills();   // alert 收起/元素回归 → 待注册的常驻立刻上屏
             } else if (mode == 0 && reason == 4) {
                 WILog(@"NATIVE-EL pill DOWN bid=%@", bid);
@@ -848,90 +741,62 @@ static NSString *WIBundleIDOfRequest(id request) {
 // v1.2.11 在此蹭车时拆+重注册死元素 → invalidate 的 transition 打断 PiP 录制（实机证伪）。
 // v1.2.12 改零动作：只排观察，绝不碰元素；另加探针记录 PiP 激活时框架的调用路径，
 // 为后续精准修复攒证据（APERTURE-REG/EVAL/LAYOUT/VC-DID-DISAPPEAR 打点）。
-%hook SAUISystemApertureManager
-- (id)registerElement:(id)el {
-    id r = %orig;
-    @try {
-        WILog(@"APERTURE-REG element=%@ ours=%@", NSStringFromClass([(id)el class]), WIBidOf(el) ?: @"-");
-        if (WISBReady && WIAssertions.count) {
-            for (NSString *bid in WIAssertions) {
-                NSNumber *last = WILastMode[bid];
-                if (last && [last integerValue] == 2) continue;   // 活的，不碰
-                if ([WICounts[bid] integerValue] < 1) continue;
-                WIScheduleObserve(bid, 3.0, @"native-element-event");
-            }
-        }
-    } @catch (id e) {}
-    return r;
-}
-- (id)_reevaluatePromotedElements {
-    id r = %orig;
-    WILog(@"APERTURE-EVAL reevaluate-promoted");
-    return r;
-}
-- (id)_requestHostNeedsLayout {
-    id r = %orig;
-    WILog(@"APERTURE-LAYOUT request-host-needs-layout");
-    return r;
-}
-- (id)elementViewControllingDidDisappear:(id)vc {
-    id r = %orig;
-    WILog(@"APERTURE-VC-DID-DISAPPEAR vc=%@", NSStringFromClass([(id)vc class]));
-    return r;
-}
-// v1.2.14：元素断言失效 = 元素真正离场（PiP 关闭/通话结束的必经之路）——v1.2.12 探针
-// 实锤的"唯一能救活死元素"的框架动作就在这条链上。任何原生元素离场时给死元素排一次
-// 观察检查（不主动做任何事，等我们自己的复活周期 0.6s 后重注册）。只读打点+排观察。
-- (id)_elementAssertionDidInvalidate:(id)assertion {
-    id r = %orig;
-    @try {
-        WILog(@"APERTURE-ASSERT-INV class=%@", NSStringFromClass([(id)assertion class]));
-        if (WISBReady && WIAssertions.count) {
-            for (NSString *bid in WIAssertions) {
-                NSNumber *last = WILastMode[bid];
-                if (last && [last integerValue] == 2) continue;   // 活的，不碰
-                if ([WICounts[bid] integerValue] < 1) continue;
-                WIScheduleObserve(bid, 2.0, @"native-assertion-invalidate");
-            }
-        }
-    } @catch (id e) {}
-    return r;
-}
-%end
-
 // ---------- Hook 通知到达（只读，不改原生显示） ----------
+// 通知到达统一入口（banner 与锁屏 bulletin 两路共用）：计数 + 图标预取 + 注册/更新
+static void WINotificationArrived(NSString *bid) {
+    if (!bid || ![bid length]) bid = @"unknown"; // 所有通知都接管
+    NSInteger c = [WICounts[bid] integerValue] + 1;
+    WICounts[bid] = @(c);
+    WILog(@"NOTIF arrived bid=%@ count=%ld", bid, (long)c);
+    // v1.2.2：收到通知立刻后台预取图标（DYN 同款时机——视图 getter 零重活的前提）
+    WIFetchIconAsync(bid);
+    if (WIAssertions[bid]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ WIUpdatePill(bid); });
+        return;
+    }
+    // v1.2.8：兜底 6s→2s（老板定档）。2s 注册时自身 alert 通常还在显示，药丸被框架压着
+    // 不抢屏；alert 收起瞬间框架自然把它 UP——正好实现"alert 收回时上岛"。
+    NSNumber *d = [[NSUserDefaults standardUserDefaults] objectForKey:kWIDelayKey];
+    NSTimeInterval delay = d ? [d doubleValue] : 2.0;
+    if (delay < 1.0) delay = 1.0;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ WIRegisterWhenReady(bid, 0); });
+}
+
 %hook SBNotificationBannerDestination
 
 - (void)postNotificationRequest:(id)request {
     %orig;
     @try {
         NSString *bid = WIBundleIDOfRequest(request);
-        if (!bid) bid = @"unknown"; // 所有通知都接管
-        // 计数 +1（每 App 独立）
-        NSInteger c = [WICounts[bid] integerValue] + 1;
-        WICounts[bid] = @(c);
-        WILog(@"NOTIF arrived bid=%@ count=%ld", bid, (long)c);
-
-        // v1.2.2：收到通知立刻后台预取图标（DYN 同款时机——视图 getter 零重活的前提）
-        WIFetchIconAsync(bid);
-
-        if (WIAssertions[bid]) {
-            dispatch_async(dispatch_get_main_queue(), ^{ WIUpdatePill(bid); });
-            return;
-        }
-
-        // v1.2.8：兜底 6s→2s（老板定档）。2s 注册时自身 alert 通常还在显示，药丸被框架压着
-        // 不抢屏；alert 收起瞬间框架自然把它 UP——正好实现"alert 收回时上岛"。
-        // UP flush（元素 DOWN→UP 配对时冲刷 pending）与 never-UP 重注册继续双保险。
-        NSNumber *d = [[NSUserDefaults standardUserDefaults] objectForKey:kWIDelayKey];
-        NSTimeInterval delay = d ? [d doubleValue] : 2.0;
-        if (delay < 1.0) delay = 1.0;
-
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ WIRegisterWhenReady(bid, 0); });
+        WIBannerSeenAt[bid ?: @"unknown"] = [NSDate date];   // BBServer 去重窗口起点
+        WINotificationArrived(bid);
     } @catch (id e) {
         WILog(@"postNotificationRequest exception: %@", e);
     }
+}
+
+%end
+
+// ---------- 锁屏通知（v1.2.18）：锁屏消息不走 banner destination（老板实测药丸不注册），
+// 全量通知的入库总口是 BBServer _addBulletin:（锁屏+banner 都过）。去重：banner 到达后
+// 4s 内同 bid 的 bulletin 视为已计数（锁屏场景无 banner → 无窗口 → 全量计数）。
+%hook BBServer
+
+- (id)_addBulletin:(id)bulletin {
+    id r = %orig;
+    @try {
+        NSString *bid = WIStrSel(bulletin, @"sectionID");
+        NSString *bulletinID = WIStrSel(bulletin, @"bulletinID");
+        NSDate *lastBanner = WIBannerSeenAt[bid ?: @"unknown"];
+        if (lastBanner && -[lastBanner timeIntervalSinceNow] < 4.0) {
+            WILog(@"BULLETIN deduped bid=%@ id=%@ (banner counted)", bid, bulletinID);
+            return r;
+        }
+        WILog(@"BULLETIN arrived bid=%@ id=%@", bid, bulletinID);
+        WINotificationArrived(bid);
+    } @catch (id e) { WILog(@"BBServer addBulletin exception: %@", e); }
+    return r;
 }
 
 %end
@@ -942,7 +807,6 @@ static NSString *WIBundleIDOfRequest(id request) {
 - (void)viewDidLoad {
     %orig;
     WIApertureVC = self;
-    WIApertureManager = [(id)self valueForKey:@"_systemApertureManager"]; // v1.2.13：KVC 取内部管理器（dump SystemApertureUI.h ivar）
     WILog(@"captured SBSystemApertureViewController (class=%@)", NSStringFromClass([(id)self class]));
     // v1.2.1：SB 完全启动后才装配 KVO / 放行注册（v1.2.0 在 %ctor 极早期装配实测引发启动挂死）
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)),
@@ -978,6 +842,27 @@ static NSString *WIBundleIDOfRequest(id request) {
     return ret;
 }
 
+// v1.2.18：iOS16 实际走双参数版激活（dump FrontBoard.h:1244）——v1.2.17 前只 hook 单参数版
+// 从未命中（日志 SCENE activated 零条），直接点图标打开 App 不下岛的根因。动作同上。
+- (id)activateWithTransitionContext:(id)context completion:(id)completion {
+    id ret = %orig;
+    @try {
+        NSString *bid = nil;
+        id sceneID = WITrySel(self, @"sceneID");
+        bid = WIStrSel(sceneID, @"bundleIdentifier");
+        if (!bid.length) bid = WIStrSel(self, @"sb_bundleIdentifierWithFallback");
+        if (!bid.length) {
+            id ci = WITrySel(self, @"clientIdentity");
+            bid = WIStrSel(ci, @"bundleIdentifier");
+        }
+        if (bid.length) {
+            WILog(@"SCENE activated(completion) bid=%@", bid);
+            WIInvalidatePill(bid);
+        }
+    } @catch (id e) { WILog(@"FBScene activate(completion) exception: %@", e); }
+    return ret;
+}
+
 %end
 
 %ctor {
@@ -986,12 +871,10 @@ static NSString *WIBundleIDOfRequest(id request) {
     WIAssertions = [NSMutableDictionary dictionary];
     WICounts     = [NSMutableDictionary dictionary];
     WIPillViews  = [NSMutableDictionary dictionary];
-    WIReviveBusy = [NSMutableDictionary dictionary];
-    WIObserveCount = [NSMutableDictionary dictionary];
-    WILastVCFake = [NSMutableDictionary dictionary];
     WIIconCache  = [NSMutableDictionary dictionary];
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WILog(@"=== NotificationIslandPersist v1.2.17 loaded, springboard pid=%d ===", getpid());
+    WIBannerSeenAt = [NSMutableDictionary dictionary];
+    WILog(@"=== NotificationIslandPersist v1.2.18 loaded, springboard pid=%d ===", getpid());
 }
