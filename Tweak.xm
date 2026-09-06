@@ -53,6 +53,7 @@ static NSMutableDictionary<NSString *, id> *WIAssertions = nil;   // bundleID ->
 static NSMutableDictionary<NSString *, id> *WIElements   = nil;   // bundleID -> 我们的 element 实例
 static NSMutableDictionary<NSString *, NSDate *> *WILastSeen = nil; // bundleID -> 上次通知时间（去重用）
 static dispatch_queue_t WILockQueue = NULL;
+static id WIApertureVC = nil; // 捕获的 SBSystemApertureViewController 实例（DYN 验证过的注册入口）
 
 static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数，默认 6.0
 
@@ -181,12 +182,16 @@ static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数
 
 // ---------- 获取 aperture controller ----------
 static id WIGetApertureController(void) {
+    // 优先用捕获到的 SBSystemApertureViewController（DYN 温度药丸验证过的注册入口）
+    if (WIApertureVC) return WIApertureVC;
+    // 兜底：SpringBoard 主屏 aperture controller
     id app = [UIApplication sharedApplication]; // SpringBoard 实例
     SEL sel = NSSelectorFromString(@"systemApertureControllerForMainDisplay");
     if ([app respondsToSelector:sel]) {
-        return [app performSelector:sel];
+        id c = [app performSelector:sel];
+        if (c) return c;
     }
-    WILog(@"systemApertureControllerForMainDisplay not responding");
+    WILog(@"no aperture controller (WIApertureVC nil, systemApertureControllerForMainDisplay nil/not responding)");
     return nil;
 }
 
@@ -208,11 +213,11 @@ static NSString *WIFrontmostBundleID(void) {
 
 // ---------- 注册 / 下屏 ----------
 static void WIRegisterPersistentPill(NSString *bid, NSString *title, NSString *sub) {
-    if (!bid) return;
+    // 所有通知都接管：bid 仅用于「点药丸跳 App / 打开即下屏」，取不到也要常驻
+    if (!bid) bid = @"unknown";
     dispatch_async(WILockQueue, ^{
-        // 去重：同一 bundleID 只一个药丸
+        // 去重：同一 bid 只一个药丸，后来的只更新文本
         if (WIAssertions[bid]) {
-            // 已有：仅更新文本
             WIPersistentIslandElement *el = WIElements[bid];
             if (el) {
                 el.titleText = title; el.subText = sub;
@@ -221,36 +226,43 @@ static void WIRegisterPersistentPill(NSString *bid, NSString *title, NSString *s
             WILog(@"pill already exists for %@, updated text", bid);
             return;
         }
-        // 跳过当前正在前台的 App（用户正在看，不需要常驻）
-        NSString *front = WIFrontmostBundleID();
-        if (front && [front isEqualToString:bid]) {
-            WILog(@"%@ is frontmost, skip pill", bid);
-            return;
-        }
 
-        id ctrl = WIGetApertureController();
-        if (!ctrl) { WILog(@"WIRegister: no aperture controller, abort"); return; }
+        // 注册必须在主线程（UI/SystemAperture 相关）
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // 跳过当前正在前台的 App（用户正在看，不需要常驻）
+            NSString *front = WIFrontmostBundleID();
+            if (front && [front isEqualToString:bid]) {
+                WILog(@"%@ is frontmost, skip pill", bid);
+                return;
+            }
 
-        WIPersistentIslandElement *el = [[WIPersistentIslandElement alloc] init];
-        el.elementIdentifier = [NSString stringWithFormat:@"com.notifisland.persist.%@", bid];
-        el.bundleIdentifier = bid;
-        el.titleText = title;
-        el.subText = sub;
+            id ctrl = WIGetApertureController();
+            if (!ctrl) { WILog(@"WIRegister: no aperture controller, abort"); return; }
 
-        SEL regSel = NSSelectorFromString(@"registerElement:");
-        if (![ctrl respondsToSelector:regSel]) {
-            WILog(@"aperture controller does not respond to registerElement:");
-            return;
-        }
-        id assertion = [ctrl performSelector:regSel withObject:el];
-        if (assertion) {
-            WIAssertions[bid] = assertion;
-            WIElements[bid] = el;
-            WILog(@"REGISTERED pill bid=%@ assertionClass=%@ elementIdentifier=%@",
-                  bid, NSStringFromClass([assertion class]), el.elementIdentifier);
-        } else {
-            WILog(@"registerElement returned nil for bid=%@", bid);
-        }
+            WIPersistentIslandElement *el = [[WIPersistentIslandElement alloc] init];
+            el.elementIdentifier = [NSString stringWithFormat:@"com.notifisland.persist.%@", bid];
+            el.bundleIdentifier = bid;
+            el.titleText = title;
+            el.subText = sub;
+            el.elementHost = ctrl;   // 关键（DYN 实证）：host 必须 set 好元素才被 aperture 接管显示
+
+            SEL regSel = NSSelectorFromString(@"registerElement:");
+            if (![ctrl respondsToSelector:regSel]) {
+                WILog(@"aperture controller (%@) does not respond to registerElement:", NSStringFromClass([ctrl class]));
+                return;
+            }
+            id assertion = [ctrl performSelector:regSel withObject:el];
+            if (assertion) {
+                dispatch_async(WILockQueue, ^{
+                    WIAssertions[bid] = assertion;
+                    WIElements[bid] = el;
+                });
+                WILog(@"REGISTERED pill bid=%@ assertionClass=%@ viaHost=%@ elementIdentifier=%@",
+                      bid, NSStringFromClass([assertion class]), NSStringFromClass([ctrl class]), el.elementIdentifier);
+            } else {
+                WILog(@"registerElement returned nil for bid=%@ ctrl=%@", bid, NSStringFromClass([ctrl class]));
+            }
+        });
     });
 }
 
@@ -284,26 +296,27 @@ static NSString *WITrySel(id obj, NSString *selName) {
 static NSString *WIBundleIDOfRequest(id request) {
     if (!request) return nil;
     NSString *r = nil;
-    // 路径1：直接方法
+    // iOS16 上 NCNotificationRequest 没有 bundleIdentifier 方法；
+    // 真实来源是 sectionIdentifier（绝大多数 App 的 sectionIdentifier 即 bundleID）
+    r = WITrySel(request, @"sectionIdentifier");
+    if ([r isKindOfClass:[NSString class]] && [r length]) return r;
+    // 兜底：直接方法
     r = WITrySel(request, @"bundleIdentifier");
     if ([r isKindOfClass:[NSString class]] && [r length]) return r;
-    // 路径2：KVC keypath content.bundleIdentifier
+    // 兜底：KVC keypath content.bundleIdentifier
     @try { id v = [request valueForKeyPath:@"content.bundleIdentifier"]; if ([v isKindOfClass:[NSString class]] && [v length]) return v; } @catch (id e) {}
-    // 路径3：content 对象
+    // 兜底：content 对象
     id content = WITrySel(request, @"content");
     if (content) {
         r = WITrySel(content, @"bundleIdentifier");
         if ([r isKindOfClass:[NSString class]] && [r length]) return r;
         @try { id v = [content valueForKey:@"bundleIdentifier"]; if ([v isKindOfClass:[NSString class]] && [v length]) return v; } @catch (id e) {}
-        @try { id v = [content valueForKey:@"sectionIdentifier"]; if ([v isKindOfClass:[NSString class]] && [v length]) return v; } @catch (id e) {}
     }
-    // 路径4：notification 链
+    // 兜底：notification 链
     id notif = WITrySel(request, @"notification");
     if (notif) {
         r = WITrySel(notif, @"bundleIdentifier");
         if ([r isKindOfClass:[NSString class]] && [r length]) return r;
-        id nc = WITrySel(notif, @"content");
-        if (nc) { r = WITrySel(nc, @"bundleIdentifier"); if ([r isKindOfClass:[NSString class]] && [r length]) return r; }
     }
     return nil;
 }
@@ -359,10 +372,10 @@ static void WIDiagnoseRequest(id request) {
     WIDiagnoseRequest(request);
     @try {
         NSString *bid = WIBundleIDOfRequest(request);
-        if (!bid) return;
+        if (!bid) bid = @"unknown"; // 不按 App 过滤：所有通知都接管，bundleID 取不到也照样常驻
         NSString *title = nil, *sub = nil;
         WIExtractContent(request, &title, &sub);
-        WILog(@"NOTIF arrived bid=%@ title=%@", bid, title);
+        WILog(@"NOTIF arrived bid=%@ title=%@ sub=%@", bid, title, sub);
 
         // 去重节流：同一 bundleID 5 秒内只排一次常驻任务
         NSDate *now = [NSDate date];
@@ -394,6 +407,17 @@ static void WIDiagnoseRequest(id request) {
     } @catch (NSException *e) {
         WILog(@"postNotificationRequest exception: %@", e);
     }
+}
+
+%end
+
+// ---------- 捕获 SBSystemApertureViewController 实例（DYN 验证过的注册入口） ----------
+%hook SBSystemApertureViewController
+
+- (void)viewDidLoad {
+    %orig;
+    WIApertureVC = self;
+    WILog(@"captured SBSystemApertureViewController self=%@ (class=%@)", self, NSStringFromClass([self class]));
 }
 
 %end
