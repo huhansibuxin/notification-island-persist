@@ -271,14 +271,39 @@ static void WIInvalidatePill(NSString *bid) {
     });
 }
 
-// ---------- 从通知请求取信息（安全） ----------
+// ---------- 从通知请求取信息（安全多路径） ----------
+static NSString *WITrySel(id obj, NSString *selName) {
+    if (!obj) return nil;
+    SEL s = NSSelectorFromString(selName);
+    if ([obj respondsToSelector:s]) {
+        return [obj performSelector:s];
+    }
+    return nil;
+}
+
 static NSString *WIBundleIDOfRequest(id request) {
     if (!request) return nil;
-    if ([request respondsToSelector:NSSelectorFromString(@"bundleIdentifier")]) {
-        return [request performSelector:NSSelectorFromString(@"bundleIdentifier")];
+    NSString *r = nil;
+    // 路径1：直接方法
+    r = WITrySel(request, @"bundleIdentifier");
+    if ([r isKindOfClass:[NSString class]] && [r length]) return r;
+    // 路径2：KVC keypath content.bundleIdentifier
+    @try { id v = [request valueForKeyPath:@"content.bundleIdentifier"]; if ([v isKindOfClass:[NSString class]] && [v length]) return v; } @catch (id e) {}
+    // 路径3：content 对象
+    id content = WITrySel(request, @"content");
+    if (content) {
+        r = WITrySel(content, @"bundleIdentifier");
+        if ([r isKindOfClass:[NSString class]] && [r length]) return r;
+        @try { id v = [content valueForKey:@"bundleIdentifier"]; if ([v isKindOfClass:[NSString class]] && [v length]) return v; } @catch (id e) {}
+        @try { id v = [content valueForKey:@"sectionIdentifier"]; if ([v isKindOfClass:[NSString class]] && [v length]) return v; } @catch (id e) {}
     }
-    if ([request respondsToSelector:@selector(valueForKey:)]) {
-        return [request valueForKey:@"bundleIdentifier"];
+    // 路径4：notification 链
+    id notif = WITrySel(request, @"notification");
+    if (notif) {
+        r = WITrySel(notif, @"bundleIdentifier");
+        if ([r isKindOfClass:[NSString class]] && [r length]) return r;
+        id nc = WITrySel(notif, @"content");
+        if (nc) { r = WITrySel(nc, @"bundleIdentifier"); if ([r isKindOfClass:[NSString class]] && [r length]) return r; }
     }
     return nil;
 }
@@ -286,19 +311,44 @@ static NSString *WIBundleIDOfRequest(id request) {
 static void WIExtractContent(id request, NSString **titleOut, NSString **subOut) {
     *titleOut = @"通知";
     *subOut = @"";
-    id content = nil;
-    if ([request respondsToSelector:NSSelectorFromString(@"content")]) {
-        content = [request performSelector:NSSelectorFromString(@"content")];
-    }
+    id content = WITrySel(request, @"content");
+    if (!content) content = WITrySel(request, @"notification");
     if (!content) return;
-    if ([content respondsToSelector:NSSelectorFromString(@"title")]) {
-        id t = [content performSelector:NSSelectorFromString(@"title")];
-        if ([t isKindOfClass:[NSString class]] && [t length]) *titleOut = t;
+    id t = WITrySel(content, @"title");
+    if (!t) @try { t = [content valueForKey:@"title"]; } @catch (id e) {}
+    if ([t isKindOfClass:[NSString class]] && [t length]) *titleOut = t;
+    id m = WITrySel(content, @"message");
+    if (!m) @try { m = [content valueForKey:@"message"]; } @catch (id e) {}
+    if ([m isKindOfClass:[NSString class]]) *subOut = m;
+    if (![*subOut length]) {
+        id s = WITrySel(content, @"subtitle");
+        if ([s isKindOfClass:[NSString class]]) *subOut = s;
     }
-    if ([content respondsToSelector:NSSelectorFromString(@"message")]) {
-        id m = [content performSelector:NSSelectorFromString(@"message")];
-        if ([m isKindOfClass:[NSString class]]) *subOut = m;
+}
+
+// 首次诊断：打印 NCNotificationRequest 真实结构，便于坐实取值路径
+static void WIDiagnoseRequest(id request) {
+    static BOOL done = NO;
+    if (done) return; done = YES;
+    NSMutableString *sb = [NSMutableString stringWithFormat:@"DIAG request class=%@\n", [request class]];
+    unsigned int pc = 0; objc_property_t *props = class_copyPropertyList([request class], &pc);
+    NSMutableArray *pa = [NSMutableArray array];
+    for (unsigned i = 0; i < pc; i++) [pa addObject:@(property_getName(props[i]))];
+    if (props) free(props);
+    [sb appendFormat:@"DIAG props=%@\n", [pa componentsJoinedByString:@","]];
+    unsigned int mc = 0; Method *ms = class_copyMethodList([request class], &mc);
+    NSMutableArray *ma = [NSMutableArray array];
+    for (unsigned i = 0; i < mc; i++) {
+        NSString *n = NSStringFromSelector(method_getName(ms[i]));
+        if ([n rangeOfString:@"bundle" options:NSCaseInsensitiveSearch].length ||
+            [n rangeOfString:@"title" options:NSCaseInsensitiveSearch].length ||
+            [n rangeOfString:@"content" options:NSCaseInsensitiveSearch].length ||
+            [n rangeOfString:@"notification" options:NSCaseInsensitiveSearch].length ||
+            [n rangeOfString:@"section" options:NSCaseInsensitiveSearch].length) [ma addObject:n];
     }
+    if (ms) free(ms);
+    [sb appendFormat:@"DIAG methods(bundle/title/content/notification/section)=%@", [ma componentsJoinedByString:@","]];
+    WILog(sb);
 }
 
 // ---------- Hook 通知到达入口（只读，不改原生） ----------
@@ -306,6 +356,7 @@ static void WIExtractContent(id request, NSString **titleOut, NSString **subOut)
 
 - (void)postNotificationRequest:(id)request {
     %orig;
+    WIDiagnoseRequest(request);
     @try {
         NSString *bid = WIBundleIDOfRequest(request);
         if (!bid) return;
