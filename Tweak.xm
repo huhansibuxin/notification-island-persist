@@ -417,7 +417,8 @@ static void WIDiagnoseRequest(id request) {
 - (void)viewDidLoad {
     %orig;
     WIApertureVC = self;
-    WILog(@"captured SBSystemApertureViewController self=%@ (class=%@)", self, NSStringFromClass([self class]));
+    // 注意：self 是 Logos 前向声明的类，直接 [self class] 会报 "is a forward declaration"，需转 id
+    WILog(@"captured SBSystemApertureViewController self=%@ (class=%@)", self, NSStringFromClass([(id)self class]));
 }
 
 %end
