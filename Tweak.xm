@@ -828,13 +828,45 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 - (id)_activateBundleID:(id)bid requestID:(id)rid isTrusted:(id)trusted options:(id)opts source:(id)src originalSource:(id)osrc withResult:(id)res {
     id ret = %orig;
     @try {
-        if ([bid isKindOfClass:[NSString class]] && [(NSString *)bid length] &&
-            (WIAssertions[bid] || [WICounts[bid] integerValue] > 0)) {
-            WILog(@"ACTIVATE app bid=%@", bid);
-            WIInvalidatePill(bid);
-        }
-    } @catch (id e) { WILog(@"FBSystemService activate exception: %@", e); }
+        if (![bid isKindOfClass:[NSString class]]) return ret;
+        // v1.2.20：此回调在后台线程——v1.2.19 在 gate 里裸读 WIAssertions/WICounts 与主线程
+        // 写撞车直接安全模式（点药丸开 App / 视频接听都崩）。全部动作丢主队列。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try {
+                if (WIAssertions[bid] || [WICounts[bid] integerValue] > 0) {
+                    WILog(@"ACTIVATE app bid=%@", bid);
+                    WIInvalidatePill(bid);
+                }
+            } @catch (id e) { WILog(@"ACTIVATE exception: %@", e); }
+        });
+    } @catch (id e) {}
     return ret;
+}
+
+%end
+
+// ---------- Scene 前台态下岛（v1.2.20）：点图标打开"已运行" App 走 resume 路径，
+// 不经过 _activateBundleID:（v1.2.19 实机 ACTIVATE 零命中）。改挂
+// SBDeviceApplicationSceneHandle 的 client settings 更新回调——App 前台/后台切换必经，
+// isEffectivelyForeground=YES 即该 App 到前台 → 有药丸就下岛。
+%hook SBDeviceApplicationSceneHandle
+
+- (void)_didUpdateClientSettingsWithDiff:(id)diff transitionContext:(id)ctx {
+    %orig;
+    @try {
+        if (![self isEffectivelyForeground]) return;
+        NSString *bid = WIStrSel([self application], @"bundleIdentifier");
+        if (bid.length) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                @try {
+                    if (WIAssertions[bid] || [WICounts[bid] integerValue] > 0) {
+                        WILog(@"SCENE-FOREGROUND bid=%@", bid);
+                        WIInvalidatePill(bid);
+                    }
+                } @catch (id e) { WILog(@"SCENE-FOREGROUND exception: %@", e); }
+            });
+        }
+    } @catch (id e) {}
 }
 
 %end
@@ -849,5 +881,5 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WILog(@"=== NotificationIslandPersist v1.2.19 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.20 loaded, springboard pid=%d ===", getpid());
 }
