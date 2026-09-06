@@ -85,6 +85,7 @@ static void WILog(NSString *fmt, ...) {
 static char kWIOursKey;   // 标记"我们创建的元素" + 存 bundleID
 
 static id WIApertureVC = nil;                                          // SBSystemApertureViewController
+static id WIApertureManager = nil;                                     // 内部 SAUISystemApertureManager（元素注册表/晋升状态持有者）
 static NSMutableDictionary<NSString *, id> *WIElements = nil;          // bid -> element
 static NSMutableDictionary<NSString *, id> *WIAssertions = nil;        // bid -> assertion
 static NSMutableDictionary<NSString *, NSNumber *> *WICounts = nil;    // bid -> 未读计数
@@ -560,12 +561,29 @@ static void WIRegisterPill(NSString *bid) {
     });
 }
 
-// v1.2.8：never-UP 复活（静默重注册，不直接拽 mode）——通话 PiP 呈现期间框架把新注册的
-// 元素挂起后彻底遗忘（无 DOWN 无 UP 无后续调度），唯一出路是拆掉重新 registerElement:。
-// v1.2.9 修正：v1.2.8 的"最多 3 次 gave up"是致命伤——give up 后元素还挂在字典里，后续
-// 新消息全走"更新已有元素"分支（只改计数），死元素永不重注册，通话结束后也永不上岛
-// （实测 18:18:53 gave up 后 4 条新消息无一触发注册）。改为持续重试：前 3 次 8s 间隔，
-// 之后 20s 慢速档，直到上屏/被清为止；另加 busy 锁去重（实测同秒双检查器堆积）。
+// v1.2.10：PROMOTE-KICK——老板实测 QY 通话结束后药丸死透，但调出 Wetype 的 PiP（一个新
+// aperture 元素事件）QY 立刻活了。机制：框架的 promoted 状态卡死（_promotedStateIsValid 不再
+// 刷新），元素躺在注册表里永不被调度；新元素注册/消失触发 _reevaluatePromotedElements 顺带
+// 把死元素捞活。→ 直接对管理器调 invalidatePromotedElements（dump SystemApertureUI.h 公开
+// 方法），程序化复现"Wetype PiP 效果"，踢框架重新评估全部元素。
+static void WIKickPromotion(NSString *why) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!WIApertureManager) return;
+        SEL kick = NSSelectorFromString(@"invalidatePromotedElements");
+        if (![WIApertureManager respondsToSelector:kick]) {
+            WILog(@"PROMOTE-KICK unavailable (no sel) (%@)", why);
+            return;
+        }
+        WILog(@"PROMOTE-KICK (%@)", why);
+        @try { ((void (*)(id, SEL))objc_msgSend)(WIApertureManager, kick); }
+        @catch (id e) { WILog(@"PROMOTE-KICK exception: %@", e); }
+    });
+}
+
+// v1.2.8：never-UP 复活——通话 PiP 呈现期间框架把新注册的元素挂起后彻底遗忘（无 DOWN 无
+// UP 无后续调度）。v1.2.9 修正 gave up 断链问题（改为持续重试）；v1.2.10 依据"Wetype PiP
+// 踢活"实证改策略：attempt 1 只 PROMOTE-KICK 不拆元素（最小干预，晋升评估一刷新死元素就
+// 活）；仍不活才拆掉重注册 + 再 kick。前 3 次 8s 间隔，之后 20s 慢速档，持续到上屏/被清。
 static void WICheckNeverUp(NSString *bid, int attempt) {
     dispatch_async(dispatch_get_main_queue(), ^{
         WIReviveBusy[bid] = nil;                            // 链在执行，排队窗口关闭
@@ -574,19 +592,26 @@ static void WICheckNeverUp(NSString *bid, int attempt) {
         NSNumber *last = WILastMode[bid];
         if (last && [last integerValue] == 2) return;       // 已上屏，链条自然终止
         if ([WICounts[bid] integerValue] < 1) return;       // 无计数不折腾
-        WILog(@"REVIVE re-register bid=%@ (never UP, attempt %d)", bid, attempt);
-        id assertion = WIAssertions[bid];
-        SEL invSel = NSSelectorFromString(@"invalidateWithReason:layoutModeChangeReason:");
-        if ([assertion respondsToSelector:invSel]) {
-            @try { ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(assertion, invSel, @"revive", 0); }
-            @catch (id e) { WILog(@"REVIVE invalidate exception: %@", e); }
+        if (attempt == 1) {
+            // 第一轮：不拆不重注册，只踢晋升评估（Wetype PiP 同款效果的最小干预版）
+            WILog(@"REVIVE promote-kick bid=%@ (never UP, attempt 1, element left in place)", bid);
+            WIKickPromotion([NSString stringWithFormat:@"revive-%@", bid]);
+        } else {
+            WILog(@"REVIVE re-register bid=%@ (never UP, attempt %d)", bid, attempt);
+            WIKickPromotion([NSString stringWithFormat:@"reregister-%@", bid]);
+            id assertion = WIAssertions[bid];
+            SEL invSel = NSSelectorFromString(@"invalidateWithReason:layoutModeChangeReason:");
+            if ([assertion respondsToSelector:invSel]) {
+                @try { ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(assertion, invSel, @"revive", 0); }
+                @catch (id e) { WILog(@"REVIVE invalidate exception: %@", e); }
+            }
+            [WIAssertions removeObjectForKey:bid];
+            [WIElements removeObjectForKey:bid];
+            [WIPillViews removeObjectForKey:bid];
+            [WILastMode removeObjectForKey:bid];            // WICounts 保留
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ WIRegisterPill(bid); });
         }
-        [WIAssertions removeObjectForKey:bid];
-        [WIElements removeObjectForKey:bid];
-        [WIPillViews removeObjectForKey:bid];
-        [WILastMode removeObjectForKey:bid];                // WICounts 保留
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ WIRegisterPill(bid); });
         // 续链：前 3 次 8s，之后 20s 慢速档，持续到上屏为止（呈现一结束下一轮即成功）
         NSTimeInterval gap = (attempt < 3) ? 8.0 : 20.0;
         WIReviveBusy[bid] = @YES;                           // 已排下一轮，窗口开启
@@ -855,7 +880,9 @@ static NSString *WIBundleIDOfRequest(id request) {
 - (void)viewDidLoad {
     %orig;
     WIApertureVC = self;
-    WILog(@"captured SBSystemApertureViewController (class=%@)", NSStringFromClass([(id)self class]));
+    WIApertureManager = [(id)self valueForKey:@"_systemApertureManager"]; // v1.2.10：KVC 直取内部管理器（dump SystemApertureUI.h:431 ivar +0x8 处）
+    WILog(@"captured SBSystemApertureViewController (class=%@, manager=%@)",
+          NSStringFromClass([(id)self class]), WIApertureManager ? NSStringFromClass([(id)WIApertureManager class]) : @"nil");
     // v1.2.1：SB 完全启动后才装配 KVO / 放行注册（v1.2.0 在 %ctor 极早期装配实测引发启动挂死）
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -903,5 +930,5 @@ static NSString *WIBundleIDOfRequest(id request) {
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WILog(@"=== NotificationIslandPersist v1.2.8 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.10 loaded, springboard pid=%d ===", getpid());
 }
