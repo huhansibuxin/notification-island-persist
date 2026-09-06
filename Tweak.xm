@@ -833,27 +833,12 @@ static NSString *WIBundleIDOfRequest(id request) {
 }
 %new
 - (BOOL)shouldSuppressElementWhilePresentingAppWithBundleId:(id)bid {
-    // v1.2.16：只保留"用户打开 App 下岛"路径。v1.2.6 的②分支（PiP/通话呈现期间对不可见
-    // 元素回 YES 让框架隐藏，"呈现结束框架自动解除"）被实机全面证伪——框架拿到 YES 后把
-    // 元素挂起并彻底遗忘，永不自动解除：通话中注册的 qy 药丸永不上屏（50 分钟零 UP）、
-    // 通话结束后新注册照样被埋（呈现状态缓存卡死）、respring 才能恢复。原生抑制
-    // （mode 0 reason 4， xin 全程正常证明其会正常解除）才是通话期压制的正确通道。
-    NSString *mine = WIBidOf(self);
-    if (!mine || ![bid isKindOfClass:[NSString class]]) return NO;
-    if ([bid isEqualToString:mine]) {
-        NSNumber *last = WILastMode[mine];
-        BOOL visible = last && [last integerValue] == 2;
-        if (visible && WIAssertions[mine]) {
-            WILog(@"SUPPRESS-activate(user-open) bid=%@ -> invalidate", mine);
-            WIInvalidatePill(mine);
-        }
-        // 诊断打点：通话结束后框架若还在拿 qy 问这个问题 = 框架呈现状态也卡住了（下版目标）
-        if (!visible && WIAssertions[mine]) {
-            WILog(@"SUPPRESS-ASK dead-element bid=%@ (framework still thinks presenting) -> answering NO", mine);
-        }
-        return NO;
-    }
-    return NO; // 其他 App 前台不抑制我们的药丸
+    // v1.2.17：一律回 NO，零副作用。v1.2.16 的"可见+框架问询=用户打开 App"是误判机器：
+    // 药丸自己显示在岛上时框架也会带着它自己的 bid 来问（自己呈现自己也算 presenting），
+    // UP 同秒 SUPPRESS-activate→INVALIDATED→DOWN，qy/xin 全部自杀（日志 11:38:36、
+    // 11:39:31、11:56:05 三连实锤）。此回调语义上无法区分"用户打开 App"。
+    // "用户打开 App 下岛"由 FBScene activateWithTransitionContext: hook 精准承担（已有通道）。
+    return NO;
 }
 
 %end
@@ -1008,5 +993,5 @@ static NSString *WIBundleIDOfRequest(id request) {
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WILog(@"=== NotificationIslandPersist v1.2.16 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.17 loaded, springboard pid=%d ===", getpid());
 }
