@@ -607,10 +607,22 @@ static void WIObserveNeverUp(NSString *bid, NSString *why) {
             return;
         }
         WILog(@"REVIVE-CYCLE close bid=%@ (invalidate+compact, count=%d)", bid, n);
+        // v1.2.15：_addInvalidatedAssertion 只收 isValid=NO 的断言（v1.2.14 实机被拒收：
+        // "Invalidated assertion argument either missing, or valid ... isValid: YES"）。
+        // 正确顺序 = 先真正失效断言 → 登记失效 → compact 清除（集合收缩）→ 0.6s 后重开。
+        @try {
+            SEL inval = NSSelectorFromString(@"invalidateWithReason:layoutModeChangeReason:");
+            if ([as respondsToSelector:inval]) {
+                ((void (*)(id, SEL, id, long long))objc_msgSend)(as, inval, @"revive", (long long)0);
+                WILog(@"REVIVE-CYCLE assertion invalidated bid=%@", bid);
+            }
+        } @catch (id e) { WILog(@"REVIVE-CYCLE invalidate exception: %@", e); }
         @try {
             ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, addInv, as, el);   // 关：登记失效断言
+        } @catch (id e) { WILog(@"REVIVE-CYCLE add-inv exception: %@", e); }
+        @try {
             ((void (*)(id, SEL))objc_msgSend)(mgr, compact);                  // 清：集合收缩（=PiP 关闭的效果）
-        } @catch (id e) { WILog(@"REVIVE-CYCLE exception: %@", e); }
+        } @catch (id e) { WILog(@"REVIVE-CYCLE compact exception: %@", e); }
         [WIAssertions removeObjectForKey:bid];
         [WIElements removeObjectForKey:bid];
         [WIPillViews removeObjectForKey:bid];
@@ -991,5 +1003,5 @@ static NSString *WIBundleIDOfRequest(id request) {
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WILog(@"=== NotificationIslandPersist v1.2.14 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.15 loaded, springboard pid=%d ===", getpid());
 }
