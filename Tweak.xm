@@ -849,6 +849,12 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 // 不经过 _activateBundleID:（v1.2.19 实机 ACTIVATE 零命中）。改挂
 // SBDeviceApplicationSceneHandle 的 client settings 更新回调——App 前台/后台切换必经，
 // isEffectivelyForeground=YES 即该 App 到前台 → 有药丸就下岛。
+// 编译期最小声明（dump SpringBoard/SBDeviceApplicationSceneHandle.h:54 + SBApplicationSceneHandle.h:21）
+@interface SBDeviceApplicationSceneHandle : NSObject
+- (BOOL)isEffectivelyForeground;
+- (id)application;
+@end
+
 %hook SBDeviceApplicationSceneHandle
 
 - (void)_didUpdateClientSettingsWithDiff:(id)diff transitionContext:(id)ctx {
