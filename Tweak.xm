@@ -69,6 +69,8 @@ static NSMutableDictionary<NSString *, id> *WIElements = nil;          // bid ->
 static NSMutableDictionary<NSString *, id> *WIAssertions = nil;        // bid -> assertion
 static NSMutableDictionary<NSString *, NSNumber *> *WICounts = nil;    // bid -> 未读计数
 static NSMutableDictionary<NSString *, UIView *> *WIPillViews = nil;   // bid -> 药丸视图
+static NSMutableDictionary<NSString *, UIImage *> *WIIconCache = nil;  // bid -> 图标缓存
+static BOOL WISBReady = NO;                                            // SB 启动稳定闸门
 static NSString *const kWIDelayKey = @"NotifIslandPersistDelay";       // 延迟秒数，默认 6.0
 
 static void WIMarkOurs(id el, NSString *bid) {
@@ -344,6 +346,14 @@ static void WIRegisterPill(NSString *bid) {
     });
 }
 
+// SB-ready 闸门等待（静态递归替代 block 自捕获，无 retain cycle；最多等 60s）
+static void WIRegisterWhenReady(NSString *bid, int retries) {
+    if (WISBReady) { WIRegisterPill(bid); return; }
+    if (retries >= 12) { WILog(@"SB never became ready, drop pill bid=%@", bid); return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ WIRegisterWhenReady(bid, retries + 1); });
+}
+
 static void WIInvalidatePill(NSString *bid) {
     dispatch_async(dispatch_get_main_queue(), ^{
         id assertion = WIAssertions[bid];
@@ -500,22 +510,8 @@ static NSString *WIBundleIDOfRequest(id request) {
         NSTimeInterval delay = d ? [d doubleValue] : 6.0;
         if (delay < 1.0) delay = 1.0;
 
-        NSString *b = bid;
-        __block int retries = 0;
-        __block void (^wiTryRegister)(void) = nil;
-        wiTryRegister = ^{
-            if (WISBReady) {
-                WIRegisterPill(b);
-            } else if (retries++ < 12) {
-                // SB 未就绪：再等 5s 重试（防启动早期注册干扰，watchdog 挂死防御）
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), wiTryRegister);
-            } else {
-                WILog(@"SB never became ready, drop pill bid=%@", b);
-            }
-        };
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), wiTryRegister);
+                       dispatch_get_main_queue(), ^{ WIRegisterWhenReady(bid, 0); });
     } @catch (id e) {
         WILog(@"postNotificationRequest exception: %@", e);
     }
@@ -524,8 +520,6 @@ static NSString *WIBundleIDOfRequest(id request) {
 %end
 
 // ---------- 捕获 SBSystemApertureViewController ----------
-static BOOL WISBReady = NO; // SB 启动稳定闸门：captured 后 15s 置位，注册任务须等它
-
 %hook SBSystemApertureViewController
 
 - (void)viewDidLoad {
