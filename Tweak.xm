@@ -34,7 +34,7 @@ static void WILog(NSString *fmt, ...) {
         NSString *dir = [path stringByDeletingLastPathComponent];
         NSFileManager *fm = [NSFileManager defaultManager];
         if (![fm fileExistsAtPath:dir]) {
-            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil];
+            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
         }
         if (![fm fileExistsAtPath:path]) {
             [fm createFileAtPath:path contents:nil attributes:nil];
@@ -110,11 +110,8 @@ static NSString *const kWIDelayKey = @"NotifIslandPersistDelay"; // 延迟秒数
 }
 
 // ---- 协议必实现方法 ----
-- (NSString *)elementIdentifier { return _elementIdentifier; }
-- (void)setElementIdentifier:(NSString *)v { _elementIdentifier = [v copy]; }
-
-- (id)elementHost { return _elementHost; }
-- (void)setElementHost:(id)v { _elementHost = v; }
+// 注意：elementIdentifier / elementHost 不手写存取器，交给属性自动合成 ivar，
+// 否则同时实现 getter+setter 时编译器不合成 _elementIdentifier/_elementHost 导致编译失败
 
 - (long long)preferredLayoutMode { return _preferredLayoutMode; }
 
