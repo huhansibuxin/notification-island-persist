@@ -238,12 +238,21 @@ static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
 static UIImage *WIFetchIconSync(NSString *bid) {
     UIImage *img = nil;
 
-    // A. UIApplication 类方法（format/scale 自适应 + 多组取值）
+    // A. UIApplication _applicationIconImageForBundleIdentifier:format:scale:
+    //    v1.2.5 只查了类方法 responds（no-respond）→ v1.2.6 类/实例(sharedApplication)都试
     {
         Class uc = NSClassFromString(@"UIApplication");
         SEL s1 = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
-        if (uc && [uc respondsToSelector:s1]) {
-            NSMethodSignature *sg = [uc methodSignatureForSelector:s1];
+        id appInst = nil;
+        @try { if (uc) appInst = ((id(*)(id, SEL))objc_msgSend)(uc, @selector(sharedApplication)); } @catch (id e) {}
+        id targets[2] = { uc, appInst };
+        const char *tnames[2] = { "class", "inst" };
+        BOOL responded = NO;
+        for (int t = 0; t < 2 && !img; t++) {
+            id tgt = targets[t];
+            if (!tgt || ![tgt respondsToSelector:s1]) continue;
+            responded = YES;
+            NSMethodSignature *sg = [tgt methodSignatureForSelector:s1];
             if (sg && [sg numberOfArguments] == 5 && *sg.methodReturnType == '@') {
                 const long fmts[3] = {0, 1, 2};
                 const double scales[2] = {2.0, 3.0};
@@ -251,14 +260,14 @@ static UIImage *WIFetchIconSync(NSString *bid) {
                     for (int si = 0; si < 2 && !img; si++) {
                         @try {
                             NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
-                            [inv setTarget:uc];
+                            [inv setTarget:tgt];
                             [inv setSelector:s1];
                             [inv setArgument:&bid atIndex:2];
                             for (NSUInteger ai = 3; ai <= 4; ai++) {
-                                const char t = *[sg getArgumentTypeAtIndex:ai];
-                                if (t == '@') { id o = (ai == 3) ? @(fmts[fi]) : @(scales[si]); [inv setArgument:&o atIndex:ai]; }
-                                else if (t == 'd' || t == 'f') { double v = (ai == 3) ? (double)fmts[fi] : scales[si]; [inv setArgument:&v atIndex:ai]; }
-                                else if (strchr("iIlLqQsScC", t)) { long v = (ai == 3) ? fmts[fi] : (long)scales[si]; [inv setArgument:&v atIndex:ai]; }
+                                const char ty = *[sg getArgumentTypeAtIndex:ai];
+                                if (ty == '@') { id o = (ai == 3) ? @(fmts[fi]) : @(scales[si]); [inv setArgument:&o atIndex:ai]; }
+                                else if (ty == 'd' || ty == 'f') { double v = (ai == 3) ? (double)fmts[fi] : scales[si]; [inv setArgument:&v atIndex:ai]; }
+                                else if (strchr("iIlLqQsScC", ty)) { long v = (ai == 3) ? fmts[fi] : (long)scales[si]; [inv setArgument:&v atIndex:ai]; }
                             }
                             [inv invoke];
                             void *ret = NULL;
@@ -266,18 +275,14 @@ static UIImage *WIFetchIconSync(NSString *bid) {
                             id r = (__bridge id)ret;
                             if ([r isKindOfClass:[UIImage class]]) {
                                 img = r;
-                                WILog(@"ICON pathA ok fmt=%ld scale=%.1f bid=%@", (long)fmts[fi], scales[si], bid);
+                                WILog(@"ICON pathA ok target=%s fmt=%ld scale=%.1f bid=%@", tnames[t], (long)fmts[fi], scales[si], bid);
                             }
                         } @catch (id e) { WILog(@"ICON pathA exc bid=%@", bid); }
                     }
                 }
-                if (!img) WILog(@"ICON pathA miss(all 6 combos) bid=%@", bid);
-            } else {
-                WILog(@"ICON pathA sig mismatch bid=%@", bid);
             }
-        } else {
-            WILog(@"ICON pathA no-respond bid=%@", bid);
         }
+        if (!img) WILog(@"ICON pathA miss responded=%d bid=%@", responded, bid);
     }
 
     // B. LSApplicationProxy → iconDataForVariant:
@@ -287,11 +292,21 @@ static UIImage *WIFetchIconSync(NSString *bid) {
         if (!proxy) proxy = WICallArg1(pc, NSSelectorFromString(@"applicationProxyForBundleIdentifier:"), bid);
         if (proxy) {
             NSData *data = WICallArg1(proxy, NSSelectorFromString(@"iconDataForVariant:"), @1);
+            if (![data isKindOfClass:[NSData class]]) data = WICallArg1(proxy, NSSelectorFromString(@"iconDataForVariant:withOptions:"), @1);
             if (![data isKindOfClass:[NSData class]]) data = WICallArg1(proxy, NSSelectorFromString(@"iconDataForVariant:"), @0);
             if (![data isKindOfClass:[NSData class]]) data = WITrySel(proxy, @"bestIconData");
             if ([data isKindOfClass:[NSData class]]) {
                 img = [UIImage imageWithData:data];
-                WILog(@"ICON pathB %@ bid=%@", img ? @"ok" : @"data-not-image", bid);
+                if (img) {
+                    WILog(@"ICON pathB ok len=%lu bid=%@", (unsigned long)[data length], bid);
+                } else {
+                    // 诊断：data 拿到了但解不成图——看长度和头部魔数判断数据格式
+                    NSUInteger len = [data length];
+                    NSMutableString *hex = [NSMutableString string];
+                    const unsigned char *bytes = [data bytes];
+                    for (NSUInteger i = 0; i < len && i < 8; i++) [hex appendFormat:@"%02x", bytes[i]];
+                    WILog(@"ICON pathB data-not-image len=%lu head=%@ bid=%@", (unsigned long)len, hex, bid);
+                }
             } else {
                 WILog(@"ICON pathB no-data bid=%@", bid);
             }
@@ -300,52 +315,83 @@ static UIImage *WIFetchIconSync(NSString *bid) {
         }
     }
 
-    // C. LSApplicationProxy → 图标文件名数组 → bundleURL 直接读文件
+    // C. LSApplicationProxy → 图标文件名 → bundleURL 直接读文件
+    //    v1.2.5 no-names：只试了私有 _LSRecord_resolve__ 版 → v1.2.6 先试公开 iconFileNames
+    //    （dump CoreServices.h:1629）+ _iconFileNames + Info.plist CFBundleIconFiles 兜底
     if (!img) {
         Class pc = NSClassFromString(@"LSApplicationProxy");
         id proxy = WICallArg1(pc, NSSelectorFromString(@"applicationProxyForIdentifier:"), bid);
         if (proxy) {
-            NSArray *names = WITrySel(proxy, @"_LSRecord_resolve__iconFileNames");
+            NSArray *names = nil;
+            NSString *via = nil;
+            for (NSString *selName in @[@"iconFileNames", @"_iconFileNames", @"_LSRecord_resolve__iconFileNames"]) {
+                id r = WITrySel(proxy, selName);
+                if ([r isKindOfClass:[NSArray class]] && [r count]) { names = r; via = selName; break; }
+            }
+            if (!names) {
+                id info = WITrySel(proxy, @"infoDictionary");
+                id icons = nil;
+                if ([info isKindOfClass:[NSDictionary class]]) {
+                    icons = info[@"CFBundleIcons"][@"CFBundlePrimaryIcon"][@"CFBundleIconFiles"];
+                    if (![icons isKindOfClass:[NSArray class]]) icons = info[@"CFBundleIconFiles"];
+                }
+                if ([icons isKindOfClass:[NSArray class]] && [icons count]) { names = icons; via = @"Info.plist"; }
+            }
             NSURL *bundleURL = WITrySel(proxy, @"bundleURL");
-            if ([names count] && [bundleURL isKindOfClass:[NSURL class]]) {
-                // 取最大尺寸的（通常最后一个；逐个试到出图）
+            if (names && [bundleURL isKindOfClass:[NSURL class]]) {
+                NSString *bundlePath = bundleURL.path;
+                // 候选文件名：原名 + 常见尺寸后缀变体（iconFileNames 常给无后缀基名如 AppIcon60x60）
                 for (NSInteger i = (NSInteger)[names count] - 1; i >= 0 && !img; i--) {
                     NSString *nm = names[i];
                     if (![nm isKindOfClass:[NSString class]]) continue;
-                    NSString *p = [bundleURL.path stringByAppendingPathComponent:nm];
-                    UIImage *cand = [UIImage imageWithContentsOfFile:p];
-                    if (cand) {
-                        img = cand;
-                        WILog(@"ICON pathC ok file=%@ bid=%@", nm, bid);
+                    NSString *base = [nm stringByDeletingPathExtension];
+                    NSString *ext = [nm pathExtension];
+                    if (![ext length]) ext = @"png";
+                    NSString *cands[6] = { nm,
+                                           [NSString stringWithFormat:@"%@@3x.%@", base, ext],
+                                           [NSString stringWithFormat:@"%@@2x.%@", base, ext],
+                                           [NSString stringWithFormat:@"%@.%@", base, ext],
+                                           [NSString stringWithFormat:@"%@@2x~iphone.%@", base, ext],
+                                           [NSString stringWithFormat:@"%@~iphone.%@", base, ext] };
+                    for (int c = 0; c < 6 && !img; c++) {
+                        if (!cands[c]) continue;
+                        UIImage *cand = [UIImage imageWithContentsOfFile:[bundlePath stringByAppendingPathComponent:cands[c]]];
+                        if (cand) { img = cand; WILog(@"ICON pathC ok via=%@ file=%@ bid=%@", via, cands[c], bid); }
                     }
                 }
-                if (!img) WILog(@"ICON pathC files-not-readable bid=%@", bid);
+                // 最后兜底：直接枚举 bundle 目录找 AppIcon*.png
+                if (!img) {
+                    NSArray *dir = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:bundlePath error:nil];
+                    for (NSString *f in dir) {
+                        if (![f hasPrefix:@"AppIcon"] || ![f hasSuffix:@"png"]) continue;
+                        UIImage *cand = [UIImage imageWithContentsOfFile:[bundlePath stringByAppendingPathComponent:f]];
+                        if (cand) { img = cand; WILog(@"ICON pathC ok dir-scan file=%@ bid=%@", f, bid); break; }
+                    }
+                }
+                if (!img) WILog(@"ICON pathC files-not-readable via=%@ bid=%@", via, bid);
             } else {
                 WILog(@"ICON pathC no-names(or url) bid=%@", bid);
             }
         }
     }
 
-    // D. SBIconController.iconModel → applicationIconForBundleIdentifier:（v1.2.2 方法名写错了）
+    // D. SBIconController → iconModel（v1.2.5 no-model：dump 里没有 iconModel getter，
+    //    只有 _iconModel ivar +0x390 → 改 KVC 直取 ivar）。渲染需 generateIconImageWithInfo:
+    //    (SBIconImageInfo) 结构体，布局 dump 未给不猜——此路径只探链路是否通。
     if (!img) {
-        id ic = WITrySel(NSClassFromString(@"SBIconController"), @"sharedInstance");
-        id model = WITrySel(ic, @"iconModel");
+        Class icc = NSClassFromString(@"SBIconController");
+        id ic = WITrySel(icc, @"sharedInstanceIfExists") ?: WITrySel(icc, @"sharedInstance");
+        id model = nil;
+        @try { model = [ic valueForKey:@"iconModel"]; } @catch (id e) {}
         if (model) {
             id appIcon = WICallArg1(model, NSSelectorFromString(@"applicationIconForBundleIdentifier:"), bid);
             if (appIcon) {
-                id im = WICallArg1(appIcon, NSSelectorFromString(@"generateIconImage:"), @0); // 老签名若还在
-                if (![im isKindOfClass:[UIImage class]]) im = WITrySel(appIcon, @"iconImage");
-                if ([im isKindOfClass:[UIImage class]]) {
-                    img = im;
-                    WILog(@"ICON pathD ok bid=%@", bid);
-                } else {
-                    WILog(@"ICON pathD icon-obj-no-image bid=%@", bid);
-                }
+                WILog(@"ICON pathD appIcon-yes(render-skipped) class=%@ bid=%@", NSStringFromClass([(id)appIcon class]), bid);
             } else {
                 WILog(@"ICON pathD no-icon-obj bid=%@", bid);
             }
         } else {
-            WILog(@"ICON pathD no-model bid=%@", bid);
+            WILog(@"ICON pathD no-model(KVC) bid=%@", bid);
         }
     }
     return [img isKindOfClass:[UIImage class]] ? img : nil;
@@ -555,6 +601,19 @@ static void WIFlushPendingPills(void) {
         }
     });
 }
+
+// v1.2.6：v1.2.5 的"我们自己原型元素 setLayoutMode mode=0 reason=4"信号实测无效——
+// 原生 alert 是另一个类（SAUIAlertingAssertion 驱动），它的收起根本不经过我们 hook 的方法
+// （日志零条 FLUSH，所有 REGISTERED 都是 6s 兜底）。改为直接 hook SAUIAlertingAssertion
+// invalidateWithReason:（dump SystemAperture.h/SystemApertureUI.h：SAAssertion 基类有
+// invalidateWithReason:，SAUIAlertingAssertion 是原生 alert 岛的断言类）——它失效即 alert 收起。
+%hook SAUIAlertingAssertion
+- (void)invalidateWithReason:(id)reason {
+    %orig(reason);
+    WILog(@"ALERT collapsed reason=%@", reason);
+    WIFlushPendingPills();
+}
+%end
 
 static void WIInvalidatePill(NSString *bid) {
     void (^work)(void) = ^{
@@ -801,5 +860,5 @@ static NSString *WIBundleIDOfRequest(id request) {
     WIIconCache  = [NSMutableDictionary dictionary];
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
-    WILog(@"=== NotificationIslandPersist v1.2.5 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.6 loaded, springboard pid=%d ===", getpid());
 }
