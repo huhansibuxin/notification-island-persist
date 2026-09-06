@@ -602,21 +602,8 @@ static void WIInvalidatePill(NSString *bid) {
 
 // v1.2.8（老板定档）：取消强制上岛——被 alert/呈现压着就不动它，框架自然拉回，避免打断通知显示。
 
-// ---------- 从通知请求取信息 ----------
-static NSString *WIBundleIDOfRequest(id request) {
-    if (!request) return nil;
-    // iOS16 上 NCNotificationRequest 没有 bundleIdentifier 方法；真实来源是 sectionIdentifier
-    NSString *r = WIStrSel(request, @"sectionIdentifier");
-    if ([r length]) return r;
-    r = WIStrSel(request, @"bundleIdentifier");
-    if ([r length]) return r;
-    id content = WITrySel(request, @"content");
-    if (content) {
-        r = WIStrSel(content, @"bundleIdentifier");
-        if ([r length]) return r;
-    }
-    return nil;
-}
+// WIBundleIDOfRequest 已删（v1.2.22）：唯一调用方 banner hook 删除后成 dead code。
+// bulletin 路取 bid 走 bulletin.sectionID（见 BBServer hook）。
 
 // =====================================================================
 // Hook 原生原型 activity 元素类（v1.0.4 实测命中路径）
@@ -747,9 +734,17 @@ static NSString *WIBundleIDOfRequest(id request) {
 // ---------- Hook 通知到达（只读，不改原生显示） ----------
 // 通知到达统一入口（v1.2.19：计数只走 bulletin 这一路；banner 路不带 count）。
 // v1.2.18 实机日志钉死：每条真实消息 bulletin 先入库、banner 后到，双路都计数 = 翻倍。
-// banner 只剩图标预取 + 注册/更新职责，计数职责全归 BBServer（全量通知唯一入库口）。
+// v1.2.22：单个 App 禁止上岛黑名单（老板点名 com.apple.shortcuts——每次注销/开机
+// 快捷指令自动化通知都会上岛）。入口拦截：不计数/不预取/不注册，全链路零痕迹。
+// TODO 后续接设置页/plist 动态读取。
+static NSSet<NSString *> *WIForbiddenBids = nil;
+
 static void WINotificationArrived(NSString *bid, BOOL count) {
     if (!bid || ![bid length]) bid = @"unknown"; // 所有通知都接管
+    if ([WIForbiddenBids containsObject:bid]) {
+        WILog(@"NOTIF blocked bid=%@ (forbidden)", bid);
+        return;
+    }
     if (count) {
         NSInteger c = [WICounts[bid] integerValue] + 1;
         WICounts[bid] = @(c);
@@ -770,21 +765,8 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
                    dispatch_get_main_queue(), ^{ WIRegisterWhenReady(bid, 0); });
 }
 
-%hook SBNotificationBannerDestination
-
-- (void)postNotificationRequest:(id)request {
-    %orig;
-    @try {
-        NSString *bid = WIBundleIDOfRequest(request);
-        // v1.2.19：banner 不再计数（bulletin 先到、banner 后到，双路计数必翻倍）——
-        // banner 路只保留图标预取 + 注册/更新
-        WINotificationArrived(bid, NO);
-    } @catch (id e) {
-        WILog(@"postNotificationRequest exception: %@", e);
-    }
-}
-
-%end
+// ---------- banner hook 已删（v1.2.22）：v1.2.21 实机 NOTIF/BULLETIN 34/34 完美配对，
+// bulletin 先到且全量覆盖（计数+图标预取+注册全做了），banner 路只剩重复劳动，零功能损失。
 
 // ---------- 锁屏通知（v1.2.18）：锁屏消息不走 banner destination（老板实测药丸不注册），
 // 全量通知的入库总口是 BBServer _addBulletin:（锁屏+banner 都过）。
@@ -842,8 +824,9 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     @try {
         BOOL fg = [self isEffectivelyForeground];
         NSString *bid = WIStrSel([self application], @"bundleIdentifier");
-        // 盲区打点：fg 或有药丸才记（纯后台 app 的 settings 刷新全静默，避免刷屏）
-        if (!fg && !WIAssertions[bid] && [WICounts[bid] integerValue] < 1) return;
+        // v1.2.22 降噪：无药丸的 App 全静默（v1.2.21 实测 162 条里绝大多数是 fg=1 pill=0
+        // 的前台状态栏刷新噪音，下岛由下方 SCENE-FOREGROUND 自己打日志，不依赖此打点）
+        if (!WIAssertions[bid] && [WICounts[bid] integerValue] < 1) return;
         WILog(@"SCENE-UPD bid=%@ fg=%d pill=%d", bid, fg, WIAssertions[bid] != nil);
         if (fg && bid.length) {
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -870,5 +853,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WILog(@"=== NotificationIslandPersist v1.2.21 loaded, springboard pid=%d ===", getpid());
+    WIForbiddenBids = [NSSet setWithArray:@[ @"com.apple.shortcuts" ]]; // v1.2.22：禁上岛黑名单（后续接设置页）
+    WILog(@"=== NotificationIslandPersist v1.2.22 loaded, springboard pid=%d ===", getpid());
 }
