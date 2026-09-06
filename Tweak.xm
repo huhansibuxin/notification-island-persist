@@ -16,6 +16,16 @@
 //   ②恢复 FBScene hook（删 hook 也是加载期差异）；③注册加 SB-ready 闸门。
 //   教训：给 SpringBoard 常驻 tweak 的 %ctor 只做字典初始化，一切系统类查询/装配延后。
 //
+// v1.2.2（16:07 崩溃修复，完全照 DYN 方法重写图标层）：
+//   v1.2.1 装载正常、REGISTERED 后秒崩安全模式。崩溃栈：leadingView(主线程 layout 中)
+//   → WIBuildIconView → WIIconForBID → WITrySel(performSelector: 无参) 调了带参的
+//   iconDataForVariant: → 垃圾寄存器值被当参数 objc_retain → SIGSEGV。
+//   修复（对齐 DYN 的实现方式）：
+//   ① WITrySel 加签名校验（只调无参方法）；新增 WICallArg1 自适应单参调用（读真实签名传参）
+//   ② 图标后台预取（NOTIF 到达即 dispatch 后台取，DYN 同款时机），WIIconForBID 主线程只读缓存
+//   ③ UIImageView 恒建 + 槽位登记（WIIconSlots），图标后台到位后主线程刷图、隐藏蓝点占位
+//   ④ 三条取图路径（UIApplication 3参 / LSApplicationProxy / SBIconModel）全部验签调用
+//
 // v1.2.x 功能差异（相对 v1.1.0，均为运行期行为）：
 //   1. 图标：三参 +UIApplication _applicationIconImageForBundleIdentifier:format:scale:
 //      （DYN 实证；两参版 responds NO 导致 v1.1.0 ICON FAILED）+ LSApplicationProxy 兜底 + 每App缓存
@@ -80,14 +90,46 @@ static NSString *WIBidOf(id el) {
     return objc_getAssociatedObject(el, &kWIOursKey);
 }
 
-// ---------- 安全调用小工具 ----------
+// ---------- 安全调用小工具（v1.2.2 重写） ----------
+// v1.2.1 崩溃根因：旧版 WITrySel 用 performSelector:（无参）调用了带参方法 iconDataForVariant:，
+// 被调方从寄存器读到垃圾值当参数 → objc_retain 野指针 → SIGSEGV 安全模式。
+// 铁律：performSelector 只许无参方法；带参方法必须先读真实签名再调用。
 static id WITrySel(id obj, NSString *selName) {
     if (!obj) return nil;
     SEL s = NSSelectorFromString(selName);
-    if ([obj respondsToSelector:s]) {
-        @try { return [obj performSelector:s]; } @catch (id e) { return nil; }
-    }
-    return nil;
+    NSMethodSignature *sig = [obj methodSignatureForSelector:s];
+    if (!sig || [sig numberOfArguments] != 2) return nil;                      // 只调无参方法
+    if ([sig methodReturnLength] && *sig.methodReturnType != '@') return nil;  // 只收对象返回值
+    if (![obj respondsToSelector:s]) return nil;
+    @try { return ((id (*)(id, SEL))objc_msgSend)(obj, s); } @catch (id e) { return nil; }
+}
+
+// 自适应单参调用：运行时读真实签名——参数是对象传对象、是整数传 objArg 的整数值（小端低字节，安全）；
+// 签名不符（参数个数/返回类型不对）直接返回 nil，绝不盲调。用于 iconDataForVariant: /
+// applicationProxyForIdentifier: / applicationIconForIdentifier: / generateIconImage: 等类型未知的私有方法。
+static id WICallArg1(id obj, SEL s, id objArg) {
+    if (!obj || !s || !objArg) return nil;
+    NSMethodSignature *sg = [obj methodSignatureForSelector:s];
+    if (!sg || [sg numberOfArguments] != 3 || *sg.methodReturnType != '@') return nil;
+    if (![obj respondsToSelector:s]) return nil;
+    @try {
+        NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
+        [inv setTarget:obj];
+        [inv setSelector:s];
+        const char t = *[sg getArgumentTypeAtIndex:2];
+        if (t == '@') {
+            [inv setArgument:&objArg atIndex:2];
+        } else if (strchr("iIlLqQsScC", t)) {
+            long v = (long)[objArg integerValue];
+            [inv setArgument:&v atIndex:2];
+        } else {
+            return nil; // 浮点/结构体等其他类型：放弃，不猜
+        }
+        [inv invoke];
+        void *ret = NULL;
+        [inv getReturnValue:&ret];
+        return (__bridge id)ret;
+    } @catch (id e) { return nil; }
 }
 static NSString *WIStrSel(id obj, NSString *selName) {
     id v = WITrySel(obj, selName);
@@ -116,85 +158,174 @@ static void WILaunchApp(NSString *bid) {
     } @catch (id e) { WILog(@"launch exception: %@", e); }
 }
 
-// ---------- App 图标获取（v1.2.0：按 DYN 实证路径重写 + 每App缓存，防日志/取图风暴） ----------
+// ---------- App 图标（v1.2.2 完全照 DYN 方法重写） ----------
+// DYN 做法：收到通知时提前把图标取好缓存（_appicon ivar），视图 getter 里只有 addSubview 已有
+// UIImageView，零重活。v1.2.1 崩在 leadingView getter（主线程 layout 中）现场调 LSApplicationProxy。
+// 本版：主线程只读缓存；取图标全部在后台并发队列；带参私有方法全部经 WICallArg1 验签调用。
 static UIImage *WIIconForBID(NSString *bid) {
     if (!bid || [bid isEqualToString:@"unknown"]) return nil;
-    UIImage *cached = WIIconCache[bid];
-    if (cached) return cached;
+    return WIIconCache[bid];   // 主线程只读缓存，绝不现场取（v1.2.1 教训）
+}
 
+// 图标视图槽位登记：bid -> [UIImageView]，后台取到图标后主线程统一刷新
+static NSMutableDictionary<NSString *, NSMutableArray<UIImageView *> *> *WIIconSlots = nil;
+static NSMutableSet<NSString *> *WIFetching = nil;   // 在途去重（主线程访问）
+
+// 把某个 UIImageView 登记到 bid 的槽位（主线程调用）
+static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
+    if (!bid || !iv) return;
+    NSMutableArray *arr = WIIconSlots[bid];
+    if (!arr) { arr = [NSMutableArray array]; WIIconSlots[bid] = arr; }
+    if (![arr containsObject:iv]) [arr addObject:iv];
+}
+
+// 单次同步取图标（只在后台并发队列调用；每条路径都验签+@try，最坏返回 nil）
+static UIImage *WIFetchIconSync(NSString *bid) {
     UIImage *img = nil;
-    // 路径1（DYN 实证）：UIApplication +_applicationIconImageForBundleIdentifier:format:scale:
-    //   （UIKitCore.h:22262；两参版 v1.1.0 实测 responds NO，故 ICON FAILED）
+
+    // 路径1：UIApplication +_applicationIconImageForBundleIdentifier:format:scale:
+    //   dump 显示 "types unknown"（全标 id 不可信）→ 读真实签名按类型自适应传 format/scale
     Class uc = NSClassFromString(@"UIApplication");
     SEL s1 = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
     if (uc && [uc respondsToSelector:s1]) {
         @try {
-            img = ((id (*)(id, SEL, id, id, id))objc_msgSend)(uc, s1, bid, nil, @2);
-            if (![img isKindOfClass:[UIImage class]])
-                img = ((id (*)(id, SEL, id, id, id))objc_msgSend)(uc, s1, bid, nil, @3);
+            NSMethodSignature *sg = [uc methodSignatureForSelector:s1];
+            if (sg && [sg numberOfArguments] == 5 && *sg.methodReturnType == '@') {
+                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
+                [inv setTarget:uc];
+                [inv setSelector:s1];
+                [inv setArgument:&bid atIndex:2];
+                for (NSUInteger ai = 3; ai <= 4; ai++) {   // format / scale
+                    const char t = *[sg getArgumentTypeAtIndex:ai];
+                    if (t == '@') { id o = @(2); [inv setArgument:&o atIndex:ai]; }
+                    else if (t == 'd' || t == 'f') { double v = 2.0; [inv setArgument:&v atIndex:ai]; }
+                    else if (strchr("iIlLqQsScC", t)) { long v = 2; [inv setArgument:&v atIndex:ai]; }
+                }
+                [inv invoke];
+                void *ret = NULL;
+                [inv getReturnValue:&ret];
+                img = (__bridge UIImage *)ret;
+            }
         } @catch (id e) { img = nil; }
     }
-    // 路径2（DYN 兜底同款）：LSApplicationProxy -> iconDataForVariant: -> imageWithData:
+    if (![img isKindOfClass:[UIImage class]]) img = nil;
+
+    // 路径2：LSApplicationProxy → iconDataForVariant: → imageWithData:
+    //   （v1.2.1 就崩在这条链：无参调带参方法。现在 WICallArg1 验签后调用）
     if (!img) {
         @try {
-            id proxy = WITrySel(NSClassFromString(@"LSApplicationProxy"), @"applicationProxyForIdentifier:") ?: WITrySel(NSClassFromString(@"LSApplicationProxy"), @"applicationProxyForBundleIdentifier:");
+            Class pc = NSClassFromString(@"LSApplicationProxy");
+            id proxy = WICallArg1(pc, NSSelectorFromString(@"applicationProxyForIdentifier:"), bid);
+            if (!proxy) proxy = WICallArg1(pc, NSSelectorFromString(@"applicationProxyForBundleIdentifier:"), bid);
             if (proxy) {
-                NSData *data = WITrySel(proxy, @"iconDataForVariant:") ?: WITrySel(proxy, @"bestIconData");
+                NSData *data = WICallArg1(proxy, NSSelectorFromString(@"iconDataForVariant:"), @1);
+                if (![data isKindOfClass:[NSData class]])
+                    data = WICallArg1(proxy, NSSelectorFromString(@"iconDataForVariant:withOptions:"), @1);
+                if (![data isKindOfClass:[NSData class]]) {
+                    // withOptions: 的第二参按对象传 nil 再试一次（options 允许空）
+                    SEL s2 = NSSelectorFromString(@"iconDataForVariant:withOptions:");
+                    if ([proxy respondsToSelector:s2]) {
+                        @try {
+                            NSMethodSignature *sg = [proxy methodSignatureForSelector:s2];
+                            if (sg && [sg numberOfArguments] == 4 && *sg.methodReturnType == '@'
+                                && *[sg getArgumentTypeAtIndex:2] == '@'
+                                && *[sg getArgumentTypeAtIndex:3] == '@') {
+                                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
+                                [inv setTarget:proxy];
+                                [inv setSelector:s2];
+                                id v1 = @1, v2 = nil;
+                                [inv setArgument:&v1 atIndex:2];
+                                [inv setArgument:&v2 atIndex:3];
+                                [inv invoke];
+                                void *ret = NULL;
+                                [inv getReturnValue:&ret];
+                                data = (__bridge NSData *)ret;
+                            }
+                        } @catch (id e) { data = nil; }
+                    }
+                }
+                if (![data isKindOfClass:[NSData class]]) data = WITrySel(proxy, @"bestIconData");
                 if ([data isKindOfClass:[NSData class]]) img = [UIImage imageWithData:data];
             }
-        } @catch (id e) {}
+        } @catch (id e) { img = nil; }
     }
-    // 路径3：SBIconController.sharedInstance.iconModel -> applicationIconForIdentifier: -> generateIconImage
+    if (![img isKindOfClass:[UIImage class]]) img = nil;
+
+    // 路径3：SBIconController.iconModel → applicationIconForIdentifier: → generateIconImage:
     if (!img) {
         id ic = WITrySel(NSClassFromString(@"SBIconController"), @"sharedInstance");
         id model = WITrySel(ic, @"iconModel");
         if (model) {
-            SEL s2 = NSSelectorFromString(@"applicationIconForIdentifier:");
-            if ([model respondsToSelector:s2]) {
-                @try {
-                    id appIcon = ((id (*)(id, SEL, id))objc_msgSend)(model, s2, bid);
-                    img = WITrySel(appIcon, @"generateIconImage:") ?: WITrySel(appIcon, @"iconImage");
-                } @catch (id e) {}
+            id appIcon = WICallArg1(model, NSSelectorFromString(@"applicationIconForIdentifier:"), bid);
+            if (appIcon) {
+                // generateIconImage: 的参数是尺寸枚举，类型未知 → 先按 2 再按 0 试
+                id im = WICallArg1(appIcon, NSSelectorFromString(@"generateIconImage:"), @2);
+                if (![im isKindOfClass:[UIImage class]])
+                    im = WICallArg1(appIcon, NSSelectorFromString(@"generateIconImage:"), @0);
+                if (![im isKindOfClass:[UIImage class]]) im = WITrySel(appIcon, @"iconImage");
+                if ([im isKindOfClass:[UIImage class]]) img = im;
             }
         }
     }
-    if ([img isKindOfClass:[UIImage class]]) {
-        WIIconCache[bid] = img;
-        WILog(@"ICON ok bid=%@ via cache-miss path", bid);
-        return img;
-    }
-    // 只在首次失败打日志（防刷屏），成功后不再进这里
-    static NSMutableSet *WIFailedBIDs = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ WIFailedBIDs = [NSMutableSet set]; });
-    if (![WIFailedBIDs containsObject:bid]) {
-        [WIFailedBIDs addObject:bid];
-        WILog(@"ICON FAILED all paths bid=%@", bid);
-    }
-    return nil;
+    return [img isKindOfClass:[UIImage class]] ? img : nil;
+}
+
+// 异步预取入口（主线程调用，幂等）：后台取图标 → 主线程写缓存 + 刷新已存在的图标槽位
+static void WIFetchIconAsync(NSString *bid) {
+    if (!bid || [bid isEqualToString:@"unknown"]) return;
+    if (WIIconCache[bid] || [WIFetching containsObject:bid]) return;
+    [WIFetching addObject:bid];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        UIImage *img = WIFetchIconSync(bid);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [WIFetching removeObject:bid];
+            if (![img isKindOfClass:[UIImage class]]) {
+                static NSMutableSet *WIFailedBIDs = nil;
+                static dispatch_once_t once;
+                dispatch_once(&once, ^{ WIFailedBIDs = [NSMutableSet set]; });
+                if (![WIFailedBIDs containsObject:bid]) {
+                    [WIFailedBIDs addObject:bid];
+                    WILog(@"ICON FAILED all paths bid=%@", bid);
+                }
+                return;
+            }
+            WIIconCache[bid] = img;
+            WILog(@"ICON ok (async) bid=%@", bid);
+            // 刷新已存在的图标槽位（药丸/leading 里的 UIImageView），顺带隐藏蓝点占位
+            NSMutableArray *arr = WIIconSlots[bid];
+            for (UIImageView *iv in arr) {
+                if (![iv isKindOfClass:[UIImageView class]]) continue;
+                iv.image = img;
+                for (UIView *sib in iv.superview.subviews)
+                    if (sib.tag == 102) sib.hidden = YES;
+            }
+        });
+    });
 }
 
 // ---------- 药丸视图（图标 + 计数；点击由框架 handleElementViewEvent 承接，勿加手势） ----------
 static char kWILeadingKey;  // 元素 -> leading（图标）视图
 static char kWITrailingKey; // 元素 -> trailing（计数）视图
 
-// leading：来源 App 图标（32x32，无内容时蓝点占位）
+// leading：来源 App 图标（32x32；图标未取到时蓝点占位，后台取到后自动替换——v1.2.2 槽位机制）
 static UIView *WIBuildIconView(NSString *bid) {
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 32, 32)];
     container.backgroundColor = [UIColor clearColor];
     container.clipsToBounds = YES;
-    UIImage *icon = WIIconForBID(bid);
-    if (icon) {
-        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(4, 4, 24, 24)];
-        iv.image = icon;
-        iv.contentMode = UIViewContentModeScaleAspectFit;
-        iv.layer.cornerRadius = 5.5;
-        iv.clipsToBounds = YES;
-        [container addSubview:iv];
-    } else {
+    // UIImageView 恒建（tag=101，槽位登记）：getter 零重活，图标后台到位后由 WIFetchIconAsync 刷图
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(4, 4, 24, 24)];
+    iv.image = WIIconForBID(bid);      // 只读缓存
+    iv.contentMode = UIViewContentModeScaleAspectFit;
+    iv.layer.cornerRadius = 5.5;
+    iv.clipsToBounds = YES;
+    iv.tag = 101;
+    [container addSubview:iv];
+    WIRegisterIconSlot(bid, iv);
+    if (!iv.image) {
         UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(11, 11, 10, 10)];
         dot.backgroundColor = [UIColor systemBlueColor];
         dot.layer.cornerRadius = 5;
+        dot.tag = 102;                 // 占位蓝点，图标到位后隐藏
         [container addSubview:dot];
     }
     return container;
@@ -230,21 +361,21 @@ static UIView *WIBuildPillView(NSString *bid) {
     container.userInteractionEnabled = YES;
 
     CGFloat x = 8;
-    UIImage *icon = WIIconForBID(bid);
-    if (icon) {
-        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(x, 6, 20, 20)];
-        iv.image = icon;
-        iv.contentMode = UIViewContentModeScaleAspectFit;
-        iv.layer.cornerRadius = 5;
-        iv.clipsToBounds = YES;
-        iv.tag = 101;
-        [container addSubview:iv];
-    } else {
+    // UIImageView 恒建（tag=101，槽位登记）：getter 零重活，图标后台到位后自动刷图（v1.2.2）
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(x, 6, 20, 20)];
+    iv.image = WIIconForBID(bid);      // 只读缓存
+    iv.contentMode = UIViewContentModeScaleAspectFit;
+    iv.layer.cornerRadius = 5;
+    iv.clipsToBounds = YES;
+    iv.tag = 101;
+    [container addSubview:iv];
+    WIRegisterIconSlot(bid, iv);
+    if (!iv.image) {
         UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(x, 11, 10, 10)];
         dot.backgroundColor = [UIColor systemBlueColor];
         dot.layer.cornerRadius = 5;
         dot.clipsToBounds = YES;
-        dot.tag = 101;
+        dot.tag = 102;                 // 占位蓝点，图标到位后隐藏
         [container addSubview:dot];
     }
     x += 26;
@@ -311,6 +442,8 @@ static void WIRegisterPill(NSString *bid) {
         @try {
             if (!WIApertureVC) { WILog(@"WIRegister: no aperture VC, abort"); return; }
             if (WIAssertions[bid]) { WIUpdatePill(bid); return; } // 已有
+
+            WIFetchIconAsync(bid); // v1.2.2：注册前兜底预取（幂等，NOTIF 时已取过则直接跳过）
 
             NSString *front = WIFrontmostBundleID();
             if (front && [front isEqualToString:bid]) {
@@ -499,6 +632,9 @@ static NSString *WIBundleIDOfRequest(id request) {
         WICounts[bid] = @(c);
         WILog(@"NOTIF arrived bid=%@ count=%ld", bid, (long)c);
 
+        // v1.2.2：收到通知立刻后台预取图标（DYN 同款时机——视图 getter 零重活的前提）
+        WIFetchIconAsync(bid);
+
         if (WIAssertions[bid]) {
             dispatch_async(dispatch_get_main_queue(), ^{ WIUpdatePill(bid); });
             return;
@@ -566,5 +702,7 @@ static NSString *WIBundleIDOfRequest(id request) {
     WICounts     = [NSMutableDictionary dictionary];
     WIPillViews  = [NSMutableDictionary dictionary];
     WIIconCache  = [NSMutableDictionary dictionary];
-    WILog(@"=== NotificationIslandPersist v1.2.1 loaded, springboard pid=%d ===", getpid());
+    WIIconSlots  = [NSMutableDictionary dictionary];
+    WIFetching   = [NSMutableSet set];
+    WILog(@"=== NotificationIslandPersist v1.2.2 loaded, springboard pid=%d ===", getpid());
 }
