@@ -47,28 +47,38 @@
 #pragma clang diagnostic ignored "-Wundeclared-selector"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
+// v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
+// 几十次，旧版每条日志同步开文件→写→关文件全在主线程 → 掉帧。现在主线程只做字符串拼装。
+static dispatch_queue_t WILogQueue(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("com.huhansibuxin.notifisland.log", DISPATCH_QUEUE_SERIAL); });
+    return q;
+}
 static void WILog(NSString *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
-    @try {
-        NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], msg];
-        NSString *path = @"/var/mobile/Library/Logs/NotifIslandPersist.log";
-        NSString *dir = [path stringByDeletingLastPathComponent];
-        NSFileManager *fm = [NSFileManager defaultManager];
-        if (![fm fileExistsAtPath:dir]) {
-            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-        }
-        if (![fm fileExistsAtPath:path]) {
-            [fm createFileAtPath:path contents:nil attributes:nil];
-        }
-        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
-        if (fh) {
-            [fh seekToEndOfFile];
-            [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-            [fh closeFile];
-        }
-    } @catch (id e) {}
+    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], msg];
+    dispatch_async(WILogQueue(), ^{
+        @try {
+            NSString *path = @"/var/mobile/Library/Logs/NotifIslandPersist.log";
+            NSString *dir = [path stringByDeletingLastPathComponent];
+            NSFileManager *fm = [NSFileManager defaultManager];
+            if (![fm fileExistsAtPath:dir]) {
+                [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+            }
+            if (![fm fileExistsAtPath:path]) {
+                [fm createFileAtPath:path contents:nil attributes:nil];
+            }
+            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+            if (fh) {
+                [fh seekToEndOfFile];
+                [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+                [fh closeFile];
+            }
+        } @catch (id e) {}
+    });
 }
 
 // ---------- 全局状态（per-App） ----------
@@ -142,7 +152,9 @@ static void WIInvalidatePill(NSString *bid); // 前向声明
 // v1.2.3：iOS 16 SBApplicationController 没有 launchApplicationWithIdentifier:suspended:（日志实锤
 //         "no launchApplicationWithIdentifier:suspended:"）→ 改 DYN 同款通道
 //         LSApplicationWorkspace.defaultWorkspace openApplicationWithBundleID:（dump CoreServices.h:966）
-static void WILaunchApp(NSString *bid) {
+// v1.2.4：openApplicationWithBundleID: 实测**同步阻塞调用线程约 10 秒**（日志 08:33:26 点击 →
+//         08:33:36 launched，期间主线程完全卡死）→ 全部挪后台并发队列执行。
+static void WILaunchAppBG(NSString *bid) {
     if (!bid || [bid isEqualToString:@"unknown"]) return;
 
     // 路径1：LSApplicationWorkspace openApplicationWithBundleID:（返回 BOOL，验签后调用）
@@ -181,6 +193,15 @@ static void WILaunchApp(NSString *bid) {
         [inv invoke];
         WILog(@"launched via SBApplicationController %@", bid);
     } @catch (id e) { WILog(@"launch exception: %@", e); }
+}
+
+// 主线程入口：真正的拉起动作在后台队列跑（绝不阻塞主线程）
+static void WILaunchApp(NSString *bid) {
+    if (!bid || [bid isEqualToString:@"unknown"]) return;
+    NSString *b = [bid copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        WILaunchAppBG(b);
+    });
 }
 
 // ---------- App 图标（v1.2.2 完全照 DYN 方法重写） ----------
@@ -512,7 +533,7 @@ static void WIRegisterWhenReady(NSString *bid, int retries) {
 }
 
 static void WIInvalidatePill(NSString *bid) {
-    dispatch_async(dispatch_get_main_queue(), ^{
+    void (^work)(void) = ^{
         id assertion = WIAssertions[bid];
         if (!assertion) return;
         SEL invSel = NSSelectorFromString(@"invalidateWithReason:layoutModeChangeReason:");
@@ -527,7 +548,11 @@ static void WIInvalidatePill(NSString *bid) {
         [WIPillViews removeObjectForKey:bid];
         [WICounts removeObjectForKey:bid];
         WILog(@"INVALIDATED pill bid=%@", bid);
-    });
+    };
+    // v1.2.4：主线程同步执行——框架高频询问 suppression 时同一帧内状态即清零，天然防重复触发
+    // （v1.2.3 异步版同帧连打 4 条 SUPPRESS-activate 才消费掉）；非主线程才转主队列
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
 }
 
 // ---------- 从通知请求取信息 ----------
@@ -559,6 +584,7 @@ static NSString *WIBundleIDOfRequest(id request) {
 }
 
 // 药丸（最小态）视图：图标 + 计数（直接返回自己的紧凑视图，v1.1.0 实测药丸由 leading+trailing 拼成）
+// 注意：本 getter 每帧布局都会被调（日志实测每秒几十次），里面严禁做日志/IO/系统调用
 - (id)minimalView {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
@@ -568,7 +594,6 @@ static NSString *WIBundleIDOfRequest(id request) {
         v = WIBuildPillView(bid);
         WIPillViews[bid] = v;
     }
-    WILog(@"NATIVE-EL minimalView provided bid=%@", bid);
     return v;
 }
 
@@ -646,13 +671,10 @@ static NSString *WIBundleIDOfRequest(id request) {
     NSString *mine = WIBidOf(self);
     if (!mine || ![bid isKindOfClass:[NSString class]]) return NO;
     if ([bid isEqualToString:mine]) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            id assertion = WIAssertions[mine];
-            if (assertion) { // 只在有药丸时清一次，防框架高频调用刷日志
-                WILog(@"SUPPRESS-activate bid=%@ -> invalidate", mine);
-                WIInvalidatePill(mine);
-            }
-        });
+        if (WIAssertions[mine]) { // 只在有药丸时清一次；invalidate 主线程同步执行即清状态，防同帧重复触发
+            WILog(@"SUPPRESS-activate bid=%@ -> invalidate", mine);
+            WIInvalidatePill(mine);
+        }
         return YES;
     }
     return NO; // 其他 App 前台不抑制我们的药丸
@@ -745,5 +767,5 @@ static NSString *WIBundleIDOfRequest(id request) {
     WIIconCache  = [NSMutableDictionary dictionary];
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
-    WILog(@"=== NotificationIslandPersist v1.2.3 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.4 loaded, springboard pid=%d ===", getpid());
 }
