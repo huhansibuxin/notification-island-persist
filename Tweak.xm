@@ -139,12 +139,37 @@ static NSString *WIStrSel(id obj, NSString *selName) {
 static void WIInvalidatePill(NSString *bid); // 前向声明
 
 // ---------- 跳转 App + 清零 ----------
+// v1.2.3：iOS 16 SBApplicationController 没有 launchApplicationWithIdentifier:suspended:（日志实锤
+//         "no launchApplicationWithIdentifier:suspended:"）→ 改 DYN 同款通道
+//         LSApplicationWorkspace.defaultWorkspace openApplicationWithBundleID:（dump CoreServices.h:966）
 static void WILaunchApp(NSString *bid) {
     if (!bid || [bid isEqualToString:@"unknown"]) return;
+
+    // 路径1：LSApplicationWorkspace openApplicationWithBundleID:（返回 BOOL，验签后调用）
+    id ws = WITrySel(NSClassFromString(@"LSApplicationWorkspace"), @"defaultWorkspace");
+    if (ws) {
+        SEL os = NSSelectorFromString(@"openApplicationWithBundleID:");
+        NSMethodSignature *sg = [ws methodSignatureForSelector:os];
+        if (sg && [sg numberOfArguments] == 3 && *[sg getArgumentTypeAtIndex:2] == '@') {
+            @try {
+                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
+                [inv setTarget:ws];
+                [inv setSelector:os];
+                [inv setArgument:&bid atIndex:2];
+                [inv invoke];
+                WILog(@"launched via LSApplicationWorkspace %@", bid);
+                return;
+            } @catch (id e) { WILog(@"workspace launch exception: %@", e); }
+        } else {
+            WILog(@"openApplicationWithBundleID: signature mismatch, fallback");
+        }
+    }
+
+    // 兜底：老通道 SBApplicationController launchApplicationWithIdentifier:suspended:
     id ctrl = WITrySel(NSClassFromString(@"SBApplicationController"), @"sharedInstance");
     if (!ctrl) { WILog(@"no SBApplicationController"); return; }
     SEL launchSel = NSSelectorFromString(@"launchApplicationWithIdentifier:suspended:");
-    if (![ctrl respondsToSelector:launchSel]) { WILog(@"no launchApplicationWithIdentifier:suspended:"); return; }
+    if (![ctrl respondsToSelector:launchSel]) { WILog(@"no launchApplicationWithIdentifier:suspended: either, LAUNCH FAILED"); return; }
     @try {
         NSMethodSignature *sig = [ctrl methodSignatureForSelector:launchSel];
         NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
@@ -154,7 +179,7 @@ static void WILaunchApp(NSString *bid) {
         BOOL no = NO;
         [inv setArgument:&no atIndex:3];
         [inv invoke];
-        WILog(@"launched %@", bid);
+        WILog(@"launched via SBApplicationController %@", bid);
     } @catch (id e) { WILog(@"launch exception: %@", e); }
 }
 
@@ -614,7 +639,23 @@ static NSString *WIBundleIDOfRequest(id request) {
 }
 %new
 - (BOOL)shouldSuppressElementWhilePresentingAppWithBundleId:(id)bid {
-    return NO; // 任何 App 前台都不抑制我们的常驻药丸
+    // v1.2.3：打开对应 App 即下岛——走框架原生抑制通道（DYN 同款机制）。
+    // v1.2.2 的 KVO frontmostApplication 实测不触发（SBApplicationController 无此属性，日志零条
+    // FRONT changed）→ 弃用。框架在呈现 App 时会调本方法询问是否压住元素：
+    //   返回 YES = 框架把我们的药丸压下去（下岛）；同时 invalidate 清计数（幂等，防重复调用）。
+    NSString *mine = WIBidOf(self);
+    if (!mine || ![bid isKindOfClass:[NSString class]]) return NO;
+    if ([bid isEqualToString:mine]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            id assertion = WIAssertions[mine];
+            if (assertion) { // 只在有药丸时清一次，防框架高频调用刷日志
+                WILog(@"SUPPRESS-activate bid=%@ -> invalidate", mine);
+                WIInvalidatePill(mine);
+            }
+        });
+        return YES;
+    }
+    return NO; // 其他 App 前台不抑制我们的药丸
 }
 
 %end
@@ -704,5 +745,5 @@ static NSString *WIBundleIDOfRequest(id request) {
     WIIconCache  = [NSMutableDictionary dictionary];
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
-    WILog(@"=== NotificationIslandPersist v1.2.2 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.3 loaded, springboard pid=%d ===", getpid());
 }
