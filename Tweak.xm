@@ -169,6 +169,7 @@ static void WILaunchAppBG(NSString *bid) {
                 [inv setTarget:ws];
                 [inv setSelector:os];
                 [inv setArgument:&bid atIndex:2];
+                WILog(@"LAUNCH-INVOKING via=LSApplicationWorkspace bid=%@", bid); // v1.2.21：invoke 前打点，崩了有迹可循
                 [inv invoke];
                 WILog(@"launched via LSApplicationWorkspace %@", bid);
                 return;
@@ -704,8 +705,11 @@ static NSString *WIBundleIDOfRequest(id request) {
     if (bid) {
         WILog(@"NATIVE-EL handleElementViewEvent=%lld bid=%@", event, bid);
         dispatch_async(dispatch_get_main_queue(), ^{
-            WILaunchApp(bid);
+            // v1.2.21：先 invalidate（主线程同步完成，框架 assertion 清干净）再 launch——
+            // 反过来时 launch 在后台队列与 invalidate 同时动框架 assertion 体系，
+            // v1.2.20 实机 12:53:04 点药丸后安全模式（launched via 未打出 = 崩在竞态窗口）
             WIInvalidatePill(bid);
+            WILaunchApp(bid);
         });
         return YES;
     }
@@ -818,37 +822,13 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 
 %end
 
-// ---------- App 激活下岛（v1.2.19）：iOS16 实机证伪 FBScene 两个 activate 变体 hook
-// （单参/双参日志均零命中，scene 激活不走那条路）。换真正的激活总入口：
-// FBSystemService -_activateBundleID:...（dump FrontBoard.h:2085）——点图标/搜索/通知
-// 点击打开任何 App 都经此（bundleID 直接是参数），已运行 App 被拉前台同样命中。
-// v1.2.6-16 的 suppression YES 副作用下岛已删，这里补上正经信号。
-%hook FBSystemService
-
-- (id)_activateBundleID:(id)bid requestID:(id)rid isTrusted:(id)trusted options:(id)opts source:(id)src originalSource:(id)osrc withResult:(id)res {
-    id ret = %orig;
-    @try {
-        if (![bid isKindOfClass:[NSString class]]) return ret;
-        // v1.2.20：此回调在后台线程——v1.2.19 在 gate 里裸读 WIAssertions/WICounts 与主线程
-        // 写撞车直接安全模式（点药丸开 App / 视频接听都崩）。全部动作丢主队列。
-        dispatch_async(dispatch_get_main_queue(), ^{
-            @try {
-                if (WIAssertions[bid] || [WICounts[bid] integerValue] > 0) {
-                    WILog(@"ACTIVATE app bid=%@", bid);
-                    WIInvalidatePill(bid);
-                }
-            } @catch (id e) { WILog(@"ACTIVATE exception: %@", e); }
-        });
-    } @catch (id e) {}
-    return ret;
-}
-
-%end
-
-// ---------- Scene 前台态下岛（v1.2.20）：点图标打开"已运行" App 走 resume 路径，
-// 不经过 _activateBundleID:（v1.2.19 实机 ACTIVATE 零命中）。改挂
-// SBDeviceApplicationSceneHandle 的 client settings 更新回调——App 前台/后台切换必经，
-// isEffectivelyForeground=YES 即该 App 到前台 → 有药丸就下岛。
+// ---------- App 激活下岛（v1.2.21 收敛为单一信号）：SBDeviceApplicationSceneHandle
+// 的 client settings 更新回调——App scene 前台/后台切换必经（点图标 resume、显式激活、
+// 视频接听全走这里），isEffectivelyForeground=YES 即该 App 到前台 → 有药丸就下岛。
+// v1.2.20 的 FBSystemService _activateBundleID: hook 删除：两个会话 ACTIVATE 零有效命中，
+// 且该入口与 launch/invalidate 竞态窗口重叠（v1.2.19 裸读字典已实锤会崩），不留崩点。
+// ---------- Scene 前台态下岛（v1.2.20 起）：点图标打开"已运行" App 走 resume 路径，
+// 不经过 _activateBundleID:（v1.2.19 实机 ACTIVATE 零命中）。
 // 编译期最小声明（dump SpringBoard/SBDeviceApplicationSceneHandle.h:54 + SBApplicationSceneHandle.h:21）
 @interface SBDeviceApplicationSceneHandle : NSObject
 - (BOOL)isEffectivelyForeground;
@@ -860,9 +840,12 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 - (void)_didUpdateClientSettingsWithDiff:(id)diff transitionContext:(id)ctx {
     %orig;
     @try {
-        if (![self isEffectivelyForeground]) return;
+        BOOL fg = [self isEffectivelyForeground];
         NSString *bid = WIStrSel([self application], @"bundleIdentifier");
-        if (bid.length) {
+        // 盲区打点：fg 或有药丸才记（纯后台 app 的 settings 刷新全静默，避免刷屏）
+        if (!fg && !WIAssertions[bid] && [WICounts[bid] integerValue] < 1) return;
+        WILog(@"SCENE-UPD bid=%@ fg=%d pill=%d", bid, fg, WIAssertions[bid] != nil);
+        if (fg && bid.length) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 @try {
                     if (WIAssertions[bid] || [WICounts[bid] integerValue] > 0) {
@@ -887,5 +870,5 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WILog(@"=== NotificationIslandPersist v1.2.20 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.21 loaded, springboard pid=%d ===", getpid());
 }
