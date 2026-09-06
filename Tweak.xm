@@ -91,9 +91,8 @@ static NSMutableDictionary<NSString *, NSNumber *> *WICounts = nil;    // bid ->
 static NSMutableDictionary<NSString *, UIView *> *WIPillViews = nil;   // bid -> 药丸视图
 static NSMutableDictionary<NSString *, UIImage *> *WIIconCache = nil;  // bid -> 图标缓存
 static NSMutableDictionary<NSString *, NSNumber *> *WILastMode = nil;  // bid -> 我们元素最后的 layoutMode（2=可见 0=被压）
-static NSMutableSet<NSString *> *WIKnownModeReasons = nil;             // 未知 mode:reason 组合去重（探 alert 元素信号）
 static BOOL WISBReady = NO;                                            // SB 启动稳定闸门
-static NSString *const kWIDelayKey = @"NotifIslandPersistDelay";       // 延迟秒数，默认 6.0
+static NSString *const kWIDelayKey = @"NotifIslandPersistDelay";       // 延迟秒数，默认 2.0（v1.2.8）
 
 static void WIMarkOurs(id el, NSString *bid) {
     objc_setAssociatedObject(el, &kWIOursKey, bid, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -333,148 +332,14 @@ static UIImage *WIRenderIconFromAppIcon(id appIcon, NSString *bid) {
 }
 
 //   每条路径单独打点（一次/每App，后台线程），失败能直接看出死在哪。
+// v1.2.8：v1.2.7 实机日志定案——仅 pathD 命中（ICON pathD ok / render ok variant=0），
+// pathA 双目标 no-respond、pathB 返回 23136 字节结构化数据非图片（头 05000000）、
+// pathC 连 iconFileNames 都拿不到，三条死路全部删除。
 static UIImage *WIFetchIconSync(NSString *bid) {
     UIImage *img = nil;
 
-    // A. UIApplication _applicationIconImageForBundleIdentifier:format:scale:
-    //    v1.2.5 只查了类方法 responds（no-respond）→ v1.2.6 类/实例(sharedApplication)都试
-    {
-        Class uc = NSClassFromString(@"UIApplication");
-        SEL s1 = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
-        id appInst = nil;
-        @try { if (uc) appInst = ((id(*)(id, SEL))objc_msgSend)(uc, @selector(sharedApplication)); } @catch (id e) {}
-        id targets[2] = { uc, appInst };
-        const char *tnames[2] = { "class", "inst" };
-        BOOL responded = NO;
-        for (int t = 0; t < 2 && !img; t++) {
-            id tgt = targets[t];
-            if (!tgt || ![tgt respondsToSelector:s1]) continue;
-            responded = YES;
-            NSMethodSignature *sg = [tgt methodSignatureForSelector:s1];
-            if (sg && [sg numberOfArguments] == 5 && *sg.methodReturnType == '@') {
-                const long fmts[3] = {0, 1, 2};
-                const double scales[2] = {2.0, 3.0};
-                for (int fi = 0; fi < 3 && !img; fi++) {
-                    for (int si = 0; si < 2 && !img; si++) {
-                        @try {
-                            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
-                            [inv setTarget:tgt];
-                            [inv setSelector:s1];
-                            [inv setArgument:&bid atIndex:2];
-                            for (NSUInteger ai = 3; ai <= 4; ai++) {
-                                const char ty = *[sg getArgumentTypeAtIndex:ai];
-                                if (ty == '@') { id o = (ai == 3) ? @(fmts[fi]) : @(scales[si]); [inv setArgument:&o atIndex:ai]; }
-                                else if (ty == 'd' || ty == 'f') { double v = (ai == 3) ? (double)fmts[fi] : scales[si]; [inv setArgument:&v atIndex:ai]; }
-                                else if (strchr("iIlLqQsScC", ty)) { long v = (ai == 3) ? fmts[fi] : (long)scales[si]; [inv setArgument:&v atIndex:ai]; }
-                            }
-                            [inv invoke];
-                            void *ret = NULL;
-                            [inv getReturnValue:&ret];
-                            id r = (__bridge id)ret;
-                            if ([r isKindOfClass:[UIImage class]]) {
-                                img = r;
-                                WILog(@"ICON pathA ok target=%s fmt=%ld scale=%.1f bid=%@", tnames[t], (long)fmts[fi], scales[si], bid);
-                            }
-                        } @catch (id e) { WILog(@"ICON pathA exc bid=%@", bid); }
-                    }
-                }
-            }
-        }
-        if (!img) WILog(@"ICON pathA miss responded=%d bid=%@", responded, bid);
-    }
-
-    // B. LSApplicationProxy → iconDataForVariant:
-    if (!img) {
-        Class pc = NSClassFromString(@"LSApplicationProxy");
-        id proxy = WICallArg1(pc, NSSelectorFromString(@"applicationProxyForIdentifier:"), bid);
-        if (!proxy) proxy = WICallArg1(pc, NSSelectorFromString(@"applicationProxyForBundleIdentifier:"), bid);
-        if (proxy) {
-            NSData *data = WICallArg1(proxy, NSSelectorFromString(@"iconDataForVariant:"), @1);
-            if (![data isKindOfClass:[NSData class]]) data = WICallArg1(proxy, NSSelectorFromString(@"iconDataForVariant:withOptions:"), @1);
-            if (![data isKindOfClass:[NSData class]]) data = WICallArg1(proxy, NSSelectorFromString(@"iconDataForVariant:"), @0);
-            if (![data isKindOfClass:[NSData class]]) data = WITrySel(proxy, @"bestIconData");
-            if ([data isKindOfClass:[NSData class]]) {
-                img = [UIImage imageWithData:data];
-                if (img) {
-                    WILog(@"ICON pathB ok len=%lu bid=%@", (unsigned long)[data length], bid);
-                } else {
-                    // 诊断：data 拿到了但解不成图——看长度和头部魔数判断数据格式
-                    NSUInteger len = [data length];
-                    NSMutableString *hex = [NSMutableString string];
-                    const unsigned char *bytes = (const unsigned char *)[data bytes];
-                    for (NSUInteger i = 0; i < len && i < 8; i++) [hex appendFormat:@"%02x", bytes[i]];
-                    WILog(@"ICON pathB data-not-image len=%lu head=%@ bid=%@", (unsigned long)len, hex, bid);
-                }
-            } else {
-                WILog(@"ICON pathB no-data bid=%@", bid);
-            }
-        } else {
-            WILog(@"ICON pathB no-proxy bid=%@", bid);
-        }
-    }
-
-    // C. LSApplicationProxy → 图标文件名 → bundleURL 直接读文件
-    //    v1.2.5 no-names：只试了私有 _LSRecord_resolve__ 版 → v1.2.6 先试公开 iconFileNames
-    //    （dump CoreServices.h:1629）+ _iconFileNames + Info.plist CFBundleIconFiles 兜底
-    if (!img) {
-        Class pc = NSClassFromString(@"LSApplicationProxy");
-        id proxy = WICallArg1(pc, NSSelectorFromString(@"applicationProxyForIdentifier:"), bid);
-        if (proxy) {
-            NSArray *names = nil;
-            NSString *via = nil;
-            for (NSString *selName in @[@"iconFileNames", @"_iconFileNames", @"_LSRecord_resolve__iconFileNames"]) {
-                id r = WITrySel(proxy, selName);
-                if ([r isKindOfClass:[NSArray class]] && [r count]) { names = r; via = selName; break; }
-            }
-            if (!names) {
-                id info = WITrySel(proxy, @"infoDictionary");
-                id icons = nil;
-                if ([info isKindOfClass:[NSDictionary class]]) {
-                    icons = info[@"CFBundleIcons"][@"CFBundlePrimaryIcon"][@"CFBundleIconFiles"];
-                    if (![icons isKindOfClass:[NSArray class]]) icons = info[@"CFBundleIconFiles"];
-                }
-                if ([icons isKindOfClass:[NSArray class]] && [icons count]) { names = icons; via = @"Info.plist"; }
-            }
-            NSURL *bundleURL = WITrySel(proxy, @"bundleURL");
-            if (names && [bundleURL isKindOfClass:[NSURL class]]) {
-                NSString *bundlePath = bundleURL.path;
-                // 候选文件名：原名 + 常见尺寸后缀变体（iconFileNames 常给无后缀基名如 AppIcon60x60）
-                for (NSInteger i = (NSInteger)[names count] - 1; i >= 0 && !img; i--) {
-                    NSString *nm = names[i];
-                    if (![nm isKindOfClass:[NSString class]]) continue;
-                    NSString *base = [nm stringByDeletingPathExtension];
-                    NSString *ext = [nm pathExtension];
-                    if (![ext length]) ext = @"png";
-                    NSString *cands[6] = { nm,
-                                           [NSString stringWithFormat:@"%@@3x.%@", base, ext],
-                                           [NSString stringWithFormat:@"%@@2x.%@", base, ext],
-                                           [NSString stringWithFormat:@"%@.%@", base, ext],
-                                           [NSString stringWithFormat:@"%@@2x~iphone.%@", base, ext],
-                                           [NSString stringWithFormat:@"%@~iphone.%@", base, ext] };
-                    for (int c = 0; c < 6 && !img; c++) {
-                        if (!cands[c]) continue;
-                        UIImage *cand = [UIImage imageWithContentsOfFile:[bundlePath stringByAppendingPathComponent:cands[c]]];
-                        if (cand) { img = cand; WILog(@"ICON pathC ok via=%@ file=%@ bid=%@", via, cands[c], bid); }
-                    }
-                }
-                // 最后兜底：直接枚举 bundle 目录找 AppIcon*.png
-                if (!img) {
-                    NSArray *dir = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:bundlePath error:nil];
-                    for (NSString *f in dir) {
-                        if (![f hasPrefix:@"AppIcon"] || ![f hasSuffix:@"png"]) continue;
-                        UIImage *cand = [UIImage imageWithContentsOfFile:[bundlePath stringByAppendingPathComponent:f]];
-                        if (cand) { img = cand; WILog(@"ICON pathC ok dir-scan file=%@ bid=%@", f, bid); break; }
-                    }
-                }
-                if (!img) WILog(@"ICON pathC files-not-readable via=%@ bid=%@", via, bid);
-            } else {
-                WILog(@"ICON pathC no-names(or url) bid=%@", bid);
-            }
-        }
-    }
-
     // D. SBIconController → iconModel（KVC 直取 _iconModel ivar）→ applicationIconForBundleIdentifier:
-    //    → generateIconImageWithInfo: 渲染（v1.2.7：链路 v1.2.6 已实测拿到 SBApplicationIcon，补上渲染）
+    //    → generateIconImageWithInfo: 渲染（唯一实机命中的路径）
     if (!img) {
         Class icc = NSClassFromString(@"SBIconController");
         id ic = WITrySel(icc, @"sharedInstanceIfExists") ?: WITrySel(icc, @"sharedInstance");
@@ -640,6 +505,8 @@ static NSString *WIFrontmostBundleID(void) {
 }
 
 // ---------- 注册 / 更新 / 下屏 ----------
+static void WICheckNeverUp(NSString *bid, int attempt); // 前置声明（注册后跟随检查）
+
 static void WIRegisterPill(NSString *bid) {
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
@@ -674,10 +541,44 @@ static void WIRegisterPill(NSString *bid) {
                 // 视图不在此预建：由 minimalView hook 统一创建并存 WIPillViews[bid]
                 WILog(@"REGISTERED pill bid=%@ count=%@ assertionClass=%@",
                       bid, WICounts[bid], NSStringFromClass([assertion class]));
+                // v1.2.8：通话 PiP/前台 App 呈现期间注册的元素会被框架挂起且永不调度
+                // （实测 09:48:12 注册后 50 分钟无 UP）→ 8s 后检查，从未上屏就静默重注册
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{ WICheckNeverUp(bid, 1); });
             } else {
                 WILog(@"registerElement returned nil for bid=%@", bid);
             }
         } @catch (id e) { WILog(@"WIRegister exception: %@", e); }
+    });
+}
+
+// v1.2.8：never-UP 复活（静默重注册，不直接拽 mode）——通话 PiP 呈现期间框架把新注册的
+// 元素挂起后彻底遗忘（无 DOWN 无 UP 无后续调度），唯一出路是拆掉重新 registerElement:。
+// 静默 = 不打断任何正在显示的 alert/岛（只拆我们自己的元素，呈现时机完全由框架决定）；
+// 呈现期间重试仍会被挂起 → 每 8s 重试最多 3 次，呈现一结束立刻注册成功上屏。
+static void WICheckNeverUp(NSString *bid, int attempt) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!WISBReady) return;
+        if (!WIAssertions[bid]) return;                     // 已被清（用户打开 App/点击等）
+        NSNumber *last = WILastMode[bid];
+        if (last && [last integerValue] == 2) return;       // 已上屏，正常
+        if ([WICounts[bid] integerValue] < 1) return;       // 无计数不折腾
+        if (attempt > 3) { WILog(@"REVIVE gave up bid=%@ (3 attempts)", bid); return; }
+        WILog(@"REVIVE re-register bid=%@ (never UP, attempt %d)", bid, attempt);
+        id assertion = WIAssertions[bid];
+        SEL invSel = NSSelectorFromString(@"invalidateWithReason:layoutModeChangeReason:");
+        if ([assertion respondsToSelector:invSel]) {
+            @try { ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(assertion, invSel, @"revive", 0); }
+            @catch (id e) { WILog(@"REVIVE invalidate exception: %@", e); }
+        }
+        [WIAssertions removeObjectForKey:bid];
+        [WIElements removeObjectForKey:bid];
+        [WIPillViews removeObjectForKey:bid];
+        [WILastMode removeObjectForKey:bid];                // WICounts 保留
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ WIRegisterPill(bid); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ WICheckNeverUp(bid, attempt + 1); });
     });
 }
 
@@ -705,18 +606,9 @@ static void WIFlushPendingPills(void) {
     });
 }
 
-// v1.2.6：v1.2.5 的"我们自己原型元素 setLayoutMode mode=0 reason=4"信号实测无效——
-// 原生 alert 是另一个类（SAUIAlertingAssertion 驱动），它的收起根本不经过我们 hook 的方法
-// （日志零条 FLUSH，所有 REGISTERED 都是 6s 兜底）。改为直接 hook SAUIAlertingAssertion
-// invalidateWithReason:（dump SystemAperture.h/SystemApertureUI.h：SAAssertion 基类有
-// invalidateWithReason:，SAUIAlertingAssertion 是原生 alert 岛的断言类）——它失效即 alert 收起。
-%hook SAUIAlertingAssertion
-- (void)invalidateWithReason:(id)reason {
-    %orig(reason);
-    WILog(@"ALERT collapsed reason=%@", reason);
-    WIFlushPendingPills();
-}
-%end
+// v1.2.8：SAUIAlertingAssertion invalidateWithReason: hook 已删——v1.2.6/7 两版实测零触发
+// （日志 ALERT collapsed 全程零条），不是 alert 收起的通道，纯死代码。
+// alert 收起的上屏信号实际由 2s 兜底注册（被压等收起）+ UP flush 双保险承担。
 
 static void WIInvalidatePill(NSString *bid) {
     void (^work)(void) = ^{
@@ -742,24 +634,7 @@ static void WIInvalidatePill(NSString *bid) {
     else dispatch_async(dispatch_get_main_queue(), work);
 }
 
-// v1.2.7：卡死复活——元素被压 mode=0 后 12s 仍未回 UP（如视频通话 PiP 期间注册的药丸被
-// 框架挂起不再调度）→ 保留计数强制重注册，让框架重新走一遍呈现调度。
-static void WIReviveCheck(NSString *bid) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!WISBReady) return;
-        id assertion = WIAssertions[bid];
-        if (!assertion) return;                                  // 已被清（用户打开 App 等）
-        NSNumber *last = WILastMode[bid];
-        if (last && [last integerValue] != 0) return;            // 已恢复 UP
-        if ([WICounts[bid] integerValue] < 1) return;            // 无计数不复活
-        WILog(@"REVIVE stuck pill bid=%@ (12s still DOWN)", bid);
-        [WIAssertions removeObjectForKey:bid];
-        [WIElements removeObjectForKey:bid];
-        [WIPillViews removeObjectForKey:bid];                    // 计数保留
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ WIRegisterPill(bid); });
-    });
-}
+// v1.2.8（老板定档）：取消强制上岛——被 alert/呈现压着就不动它，框架自然拉回，避免打断通知显示。
 
 // ---------- 从通知请求取信息 ----------
 static NSString *WIBundleIDOfRequest(id request) {
@@ -784,7 +659,7 @@ static NSString *WIBundleIDOfRequest(id request) {
 
 // 框架下发呈现模式：mode=2 药丸显示（v1.0.4 实测）
 // v1.2.7：日志实锤 alert 收起瞬间 = 我们元素 DOWN→UP 配对（alert 压制我们元素，收起即回归）
-// → UP(mode=2 r=1) 也触发 flush；DOWN 记录 + 12s 复活检查；其余组合去重打点（找 alert 元素本尊信号）
+// → UP(mode=2 r=1) 也触发 flush；DOWN 记录 + 6s 强制拉起；其余组合去重打点（找 alert 元素本尊信号）
 - (void)setLayoutMode:(long long)mode reason:(long long)reason {
     %orig(mode, reason);
     @try {
@@ -796,22 +671,10 @@ static NSString *WIBundleIDOfRequest(id request) {
                 WIFlushPendingPills();   // alert 收起/元素回归 → 待注册的常驻立刻上屏
             } else if (mode == 0 && reason == 4) {
                 WILog(@"NATIVE-EL pill DOWN bid=%@", bid);
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12.0 * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{ WIReviveCheck(bid); });
-            } else {
-                NSString *k = [NSString stringWithFormat:@"%lld:%lld", mode, reason];
-                if (![WIKnownModeReasons containsObject:k]) {
-                    [WIKnownModeReasons addObject:k];
-                    WILog(@"NATIVE-EL mode=%lld reason=%lld bid=%@ class=%@", mode, reason, bid, NSStringFromClass([(id)self class]));
-                }
+                // v1.2.8（老板定档）：被压就不动它——alert 显示期（3-5s）结束后框架自然拉回，
+                // 不做任何强制上岛，避免打断通知显示。2s 兜底注册 + UP flush 已覆盖时序。
             }
             return;
-        }
-        // 非我们元素（可能是原生 alert 元素，同类不同 bid）——未知组合去重记录
-        NSString *k = [NSString stringWithFormat:@"%lld:%lld", mode, reason];
-        if (![WIKnownModeReasons containsObject:k]) {
-            [WIKnownModeReasons addObject:k];
-            WILog(@"NATIVE-OTHER mode=%lld reason=%lld class=%@", mode, reason, NSStringFromClass([(id)self class]));
         }
     } @catch (id e) {}
 }
@@ -938,11 +801,11 @@ static NSString *WIBundleIDOfRequest(id request) {
             return;
         }
 
-        // v1.2.5：常驻上屏改事件驱动——原生 alert 岛收起（非我们元素收到 setLayoutMode mode=0
-        // reason=4，setLayoutMode hook 里触发 WIFlushPendingPills）即上屏，不再死等固定秒数。
-        // 这里的定时器只作兜底（alert 收起事件丢失/通知未弹 banner 时最多等 kWIDelayKey 秒，默认 6s）。
+        // v1.2.8：兜底 6s→2s（老板定档）。2s 注册时自身 alert 通常还在显示，药丸被框架压着
+        // 不抢屏；alert 收起瞬间框架自然把它 UP——正好实现"alert 收回时上岛"。
+        // UP flush（元素 DOWN→UP 配对时冲刷 pending）与 never-UP 重注册继续双保险。
         NSNumber *d = [[NSUserDefaults standardUserDefaults] objectForKey:kWIDelayKey];
-        NSTimeInterval delay = d ? [d doubleValue] : 6.0;
+        NSTimeInterval delay = d ? [d doubleValue] : 2.0;
         if (delay < 1.0) delay = 1.0;
 
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
@@ -1007,6 +870,5 @@ static NSString *WIBundleIDOfRequest(id request) {
     WIIconSlots  = [NSMutableDictionary dictionary];
     WIFetching   = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WIKnownModeReasons = [NSMutableSet set];
-    WILog(@"=== NotificationIslandPersist v1.2.7 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.8 loaded, springboard pid=%d ===", getpid());
 }
