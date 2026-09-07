@@ -510,7 +510,7 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
         [container addSubview:dot];
     }
     // 消息 label（大窗专用，药丸态隐藏；frame 由转场回调按真实卡尺寸摆放，先给合理兜底）
-    UILabel *msgLb = [[UILabel alloc] initWithFrame:CGRectMake(12, 28, 336, 50)];
+    UILabel *msgLb = [[UILabel alloc] initWithFrame:CGRectMake(18, 56, 330, 50)];
     msgLb.textColor = [UIColor whiteColor];
     msgLb.font = [UIFont systemFontOfSize:15];
     msgLb.text = WILastMsg[bid] ?: @"";
@@ -532,7 +532,7 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
     [container addSubview:timeLb];
 
     // v1.2.56：发送人 label（老板定版：夹在图标和消息中间，消息下移让位）
-    UILabel *senderLb = [[UILabel alloc] initWithFrame:CGRectMake(12, 38, 336, 16)];
+    UILabel *senderLb = [[UILabel alloc] initWithFrame:CGRectMake(18, 38, 330, 16)];
     senderLb.textColor = [UIColor whiteColor];
     senderLb.alpha = 0.92;
     senderLb.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
@@ -557,8 +557,13 @@ static NSString *WITimeString(NSDate *t) {
 // 修死）。v1.2.53/54 的 removeAllAnimations/延迟补杀全部证伪拆除（老板定档：失败回调冗余删除）
 // v1.2.56：trailing 计数一并无动画钉回药丸尾段（紧贴 32 宽容器右侧）——修收起时计数
 // 从大窗右侧"跳"回左边的跳变（预置到目标位，框架再布局无 delta 即无动画）
+// v1.2.58：老板定版——转场内容变化保留动画，但用我们自己的超短时长（0.12s）：
+// 框架默认隐式动画时长偏长、与胶囊转场叠加=跳变/变扁感来源；performWithoutAnimation
+// 全杀又把"快而平滑"的手感杀掉了（老板原话："这个动画要保留啊 只是特别快"）
+static const CGFloat WITransDur = 0.12;
+
 static void WISnapToPill(UIView *v, UILabel *tlb) {
-    [UIView performWithoutAnimation:^{
+    [UIView animateWithDuration:WITransDur animations:^{
         CGRect f = v.frame;
         f.size = CGSizeMake(32, 32);
         v.frame = f;
@@ -607,9 +612,13 @@ static UIView *WIBuildPillView(NSString *bid) {
     CGFloat w = showCnt ? (wide ? 62.0 : 50.0) : 26.0;
 
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 32)];
-    container.backgroundColor = [UIColor blackColor];
-    container.layer.cornerRadius = 16;
-    container.clipsToBounds = YES;
+    // v1.2.58 图标跳变/变扁根因（老板实锤"大窗变小窗图标先变长变扁再回原大小，之前一直就有"）：
+    // 这层自绘黑底从 v1.2.0 就在——框架胶囊转场（收/展）会把段内容按中间几何拉伸布局，
+    // 第二层不透明黑底被拉成扁宽条再弹回 = 视觉上"变长变扁"，图标跟着跳。胶囊本身就是
+    // 黑药丸，这层是白画的第二层；改透明后转场期只剩固定尺寸的图标+数字，无可拉伸的
+    // 可见载体，跳变从源头消除（计数跳变 v1.2.56 预钉同机制，已先修）
+    container.backgroundColor = [UIColor clearColor];
+    container.clipsToBounds = NO;
     container.userInteractionEnabled = YES;
 
     CGFloat x = showCnt ? 6 : 3;
@@ -663,20 +672,25 @@ static void WIUpdatePillForMode(NSString *bid, long long mode) {
     BOOL showCnt = WIPrefShowCount && (mode == 2);
     if (lb) lb.hidden = !showCnt;
     // v1.2.44：与 WIBuildPillView 同步（50/62 带数字、26 只图标，基线总收 10pt）；图标随态居中
-    CGFloat w = showCnt ? 50.0 : 26.0;
-    CGRect f = v.frame;
-    UIImageView *iv = (UIImageView *)[v viewWithTag:101];
-    if (iv) iv.frame = CGRectMake(showCnt ? 6 : 3, 6, 20, 20);
-    if (fabs(f.size.width - w) > 0.5) {
-        f.size.width = w;
-        v.frame = f;
-        if (lb && !lb.hidden) {
-            CGRect lf = lb.frame;
-            lf.origin.x = 28;
-            lf.size.width = w - 28 - 4;
-            lb.frame = lf;
+    // v1.2.58：frame 写入包动画屏障——这是我们自己代码里最后一个裸 frame 写入点
+    //（WISnapToPill 已包）。模式切换 26↔50 宽度/图标 x 3↔6 位置变化若带隐式动画，
+    // 在框架转场期叠加=图标跳动来源之一，全部改无动画瞬移
+    [UIView performWithoutAnimation:^{
+        CGFloat w = showCnt ? 50.0 : 26.0;
+        CGRect f = v.frame;
+        UIImageView *iv = (UIImageView *)[v viewWithTag:101];
+        if (iv) iv.frame = CGRectMake(showCnt ? 6 : 3, 6, 20, 20);
+        if (fabs(f.size.width - w) > 0.5) {
+            f.size.width = w;
+            v.frame = f;
+            if (lb && !lb.hidden) {
+                CGRect lf = lb.frame;
+                lf.origin.x = 28;
+                lf.size.width = w - 28 - 4;
+                lb.frame = lf;
+            }
         }
-    }
+    }];
 }
 
 // ---------- 前台 App 监听 ----------
@@ -863,6 +877,10 @@ static void WIInvalidatePill(NSString *bid) {
                     UILabel *msgLb = (UILabel *)[lead viewWithTag:103];
                     UIImageView *iv = (UIImageView *)[lead viewWithTag:101];
                     UIView *dot = [lead viewWithTag:102];
+                    // v1.2.58：内容切换走超短动画——图标 (4,4)↔(18,8) 位置/label 显隐变化
+                    // 原隐式长动画在框架转场期叠加=展开侧图标跳变；硬杀没手感，
+                    // 老板定版"保留动画只是特别快"
+                    [UIView animateWithDuration:WITransDur animations:^{
                     if (exp) {
                         // v1.2.55 老板定版：大窗图标再往右一点（12→18）
                         if (iv) iv.frame = CGRectMake(18, 8, 24, 24);
@@ -893,6 +911,7 @@ static void WIInvalidatePill(NSString *bid) {
                         if (timeLb && !timeLb.hidden) timeLb.hidden = YES;
                         WISnapToPill(lead, objc_getAssociatedObject(self, &kWITrailingKey));   // 瞬时归位+计数防跳
                     }
+                    }];   // v1.2.58 performWithoutAnimation 收口
                     if (WIPrefLogging) WILog(@"LEAD-SYNC bid=%@ mode=%lld", bid, mode);
                 }
             }
@@ -1032,7 +1051,10 @@ static void WIInvalidatePill(NSString *bid) {
     if (!v) return;
     CGSize s = size;
     // v1.2.55：主线程同步执行（异步落地=框架布局后再改 → 连锁转场=慢滑根因）
+    // v1.2.58：整体走超短动画（原隐式长动画在框架转场期叠加=展开侧微跳；硬杀没手感，
+    // 老板定版"保留动画只是特别快"）。同步写入 model 值不变（v1.2.55 链式转场根因不回归）
     void (^work)(void) = ^{
+        [UIView animateWithDuration:WITransDur animations:^{
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
         if (WILiveMode(self) == 3) {
             CGRect f = v.frame;
@@ -1040,13 +1062,14 @@ static void WIInvalidatePill(NSString *bid) {
             v.frame = f;
             if (msgLb) {
                 // v1.2.56：消息下移让位发送人行（y 28→56），最多两排不变
-                msgLb.frame = CGRectMake(12, 56, s.width - 24, MAX(18, s.height - 62));
+                // v1.2.57：x 12→18 与图标对齐（老板实机截图定版：消息太靠左不好看）
+                msgLb.frame = CGRectMake(18, 56, s.width - 30, MAX(18, s.height - 62));
                 NSString *t = WILastMsg[bid] ?: @"";
                 if (![msgLb.text isEqualToString:t]) msgLb.text = t;
             }
             UILabel *senderLb = (UILabel *)[v viewWithTag:105];
             if (senderLb) {
-                senderLb.frame = CGRectMake(12, 38, s.width - 24, 16);
+                senderLb.frame = CGRectMake(18, 38, s.width - 30, 16);
                 NSString *sn = WILastSender[bid] ?: @"";
                 if (![senderLb.text isEqualToString:sn]) senderLb.text = sn;
             }
@@ -1060,6 +1083,7 @@ static void WIInvalidatePill(NSString *bid) {
         } else {
             WISnapToPill(v, objc_getAssociatedObject(self, &kWITrailingKey));   // 收起方向：立即回药丸尺寸+计数防跳
         }
+        }];   // v1.2.58 performWithoutAnimation 收口
     };
     if ([NSThread isMainThread]) work();
     else dispatch_async(dispatch_get_main_queue(), work);
@@ -1392,7 +1416,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.56 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.58 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
