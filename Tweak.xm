@@ -785,6 +785,7 @@ static void WIInvalidatePill(NSString *bid) {
 //   enabledApps  常驻 App bid 数组（AltList ATLApplicationListMultiSelectionController 写入）；
 //                key 不存在（从未打开过选择页）时默认微信/QQ 常驻，key 一旦存在以数组为准
 #define WIPREFS_PATH       @"/var/mobile/Library/Preferences/com.huhansibuxin.notificationislandpersist.plist"
+#define WIPREFS_DOMAIN     @"com.huhansibuxin.notificationislandpersist"
 #define WIPREFS_NOTIFY     "com.huhansibuxin.notificationislandpersist.prefschanged"
 static NSMutableSet<NSString *> *WIPersistentBIDs = nil; // 白名单：允许常驻的 bid（WIPrefEnabled/WIPrefLogging 定义在文件头日志区）
 
