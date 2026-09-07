@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>entry</key>
+	<dict>
+		<key>cell</key>
+		<string>PSLinkCell</string>
+		<key>label</key>
+		<string>通知常驻岛</string>
+		<key>icon</key>
+		<string>icon.png</string>
+	</dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>通知常驻岛</string>
+			<key>footerText</key>
+			<string>通知在原生灵动岛显示结束后续命为常驻小药丸（左 App 图标 + 右未读计数），点击跳对应 App，打开 App 自动下屏。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>常驻总开关</string>
+			<key>key</key>
+			<string>enabled</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.huhansibuxin.notificationislandpersist</string>
+			<key>PostNotification</key>
+			<string>com.huhansibuxin.notificationislandpersist.prefschanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>调试日志</string>
+			<key>key</key>
+			<string>logging</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.huhansibuxin.notificationislandpersist</string>
+			<key>PostNotification</key>
+			<string>com.huhansibuxin.notificationislandpersist.prefschanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>常驻 App</string>
+			<key>footerText</key>
+			<string>打开 = 该 App 通知常驻上岛，关闭 = 不常驻。未选择时默认微信、QQ 常驻。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>detail</key>
+			<string>ATLApplicationListMultiSelectionController</string>
+			<key>bundle</key>
+			<string>AltList</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>选择常驻 App</string>
+			<key>defaults</key>
+			<string>com.huhansibuxin.notificationislandpersist</string>
+			<key>key</key>
+			<string>enabledApps</string>
+			<key>sections</key>
+			<array>
+				<dict>
+					<key>sectionType</key>
+					<string>Visible</string>
+				</dict>
+			</array>
+			<key>showIdentifiersAsSubtitle</key>
+			<true/>
+			<key>defaultApplicationSwitchValue</key>
+			<false/>
+			<key>useSearchBar</key>
+			<true/>
+			<key>hideSearchBarWhileScrolling</key>
+			<true/>
+		</dict>
+	</array>
+</dict>
+</plist>

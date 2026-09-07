@@ -49,29 +49,6 @@ jobs:
           mv sdks-master/iPhoneOS16.5.sdk .
           rm -rf sdks-master master.zip
 
-      # libSandy：prefs bundle 在设置 App（沙盒进程）里读写 prefs plist 需要它申请沙盒扩展
-      # （官方集成方式：install_to_theos.sh 装 dylib+头文件进 theos，Makefile 链接 sandy）
-      - name: Install libSandy
-        run: |
-          git clone --recurse-submodules https://github.com/roothide/libSandy.git ${{ runner.temp }}/libsandy
-          # 16.5 社区 SDK 缺 xpc/xpc.h，补头文件再编 libSandy。
-          # 但 iPhoneOS/macOS 两套 SDK 的 xpc 头都把 xpc_connection_create_mach_service
-          # 标成 iOS unavailable（macOS 头用 __OSX_AVAILABLE_STARTING(__MAC_10_6, __IPHONE_NA)，
-          # __IPHONE_NA 对 iOS 目标即 unavailable），编译期直接报错。
-          # 处理：拷 macOS SDK 的 xpc 头后 sed 掉 unavailable 标记——
-          # __IPHONE_NA 替换为 __MAC_10_6（变为可用），单平台 API_AVAILABLE(macos(x)) 补上 ios(x)。
-          # 运行时符号在 iOS 上真实存在（libSandy 上游就是这么用的），仅头文件标注问题。
-          MACOS_SDK=$(ls -d /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX*.sdk | sort -V | tail -1)
-          cp -R "$MACOS_SDK/usr/include/xpc" ${{ runner.temp }}/theos/sdks/iPhoneOS16.5.sdk/usr/include/
-          find ${{ runner.temp }}/theos/sdks/iPhoneOS16.5.sdk/usr/include/xpc -name '*.h' \
-            -exec sed -i '' -E -e 's/__IPHONE_NA/__MAC_10_6/g' \
-                              -e 's/API_AVAILABLE\((macos\(([0-9._]+)\))\)/API_AVAILABLE(macos(\2), ios(\2))/g' \
-                              -e 's/API_UNAVAILABLE\(ios\)//g' {} \;
-          cd ${{ runner.temp }}/libsandy
-          # ONLY_LIBRARY=1：只编 libsandy.dylib 本体（我们只需要它+头文件），
-          # 跳过 sandyd/SandyProxy 子项目——SandyProxy 自带 TARGET 用 iPhoneOS14.5.sdk，CI 未装会挂
-          ONLY_LIBRARY=1 ./install_to_theos.sh
-
       - name: Build
         run: make package
 

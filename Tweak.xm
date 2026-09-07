@@ -352,9 +352,39 @@ static UIImage *WIRenderIconFromAppIcon(id appIcon, NSString *bid) {
 //   每条路径单独打点（一次/每App，后台线程），失败能直接看出死在哪。
 // v1.2.8：v1.2.7 实机日志定案——仅 pathD 命中（ICON pathD ok / render ok variant=0），
 // pathA 双目标 no-respond、pathB 返回 23136 字节结构化数据非图片（头 05000000）、
+// v1.2.28：头像圆形裁切（微信发送人头像非圆角图，App 图标由渲染路径自带圆角，头像需自己裁）
+static UIImage *WICircleCropImage(UIImage *src) {
+    if (!src) return nil;
+    CGSize s = CGSizeMake(120, 120); // 32pt 显示 @3x 富余
+    UIGraphicsImageRendererFormat *fmt = [[UIGraphicsImageRendererFormat alloc] init];
+    fmt.opaque = NO;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:s format:fmt];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGRect rc = CGRectMake(0, 0, s.width, s.height);
+        [[UIBezierPath bezierPathWithOvalInRect:rc] addClip];
+        [src drawInRect:rc];
+    }];
+}
+
 // pathC 连 iconFileNames 都拿不到，三条死路全部删除。
 static UIImage *WIFetchIconSync(NSString *bid) {
     UIImage *img = nil;
+
+    // v1.2.28 A 路：通知附件头像（微信发送人头像替代 App 图标，老板需求）——
+    // bulletin primaryAttachment 的文件 URL 在通知到达时已登记到 WIAvatarPath；
+    // 读文件 + 圆形裁切，失败自动落到后面的 App 图标路径，零硬依赖
+    if (!img) {
+        NSString *ap = WIAvatarPath[bid];
+        if (ap) {
+            UIImage *av = [UIImage imageWithContentsOfFile:ap];
+            if (av) {
+                img = WICircleCropImage(av);
+                WILog(@"ICON pathA avatar ok bid=%@", bid);
+            } else {
+                WILog(@"ICON pathA avatar-load-fail bid=%@", bid);
+            }
+        }
+    }
 
     // D. SBIconController → iconModel（KVC 直取 _iconModel ivar）→ applicationIconForBundleIdentifier:
     //    → generateIconImageWithInfo: 渲染（唯一实机命中的路径）
@@ -748,31 +778,35 @@ static void WIInvalidatePill(NSString *bid) {
 // v1.2.11 在此蹭车时拆+重注册死元素 → invalidate 的 transition 打断 PiP 录制（实机证伪）。
 // v1.2.12 改零动作：只排观察，绝不碰元素；另加探针记录 PiP 激活时框架的调用路径，
 // 为后续精准修复攒证据（APERTURE-REG/EVAL/LAYOUT/VC-DID-DISAPPEAR 打点）。
-// ---------- 设置页状态（v1.2.25：PreferenceLoader 设置页 niprefs，plist 直读 + Darwin 通知热加载） ----------
+// ---------- 设置页状态（v1.2.28：纯静态 PLIST 设置页 + AltList 多选 App，无自建 bundle） ----------
 // plist: /var/mobile/Library/Preferences/com.huhansibuxin.notificationislandpersist.plist
-//   enabled  总开关（默认 YES）      logging  调试日志（默认 NO）
-//   app.<bid>  分 App 常驻开关（YES=常驻）；未开关过的默认值：微信/QQ 常驻，其余不常驻
-// 黑名单（WIForbiddenBids）恒为不可上岛的底线，与白名单开关叠加生效。
+//   enabled      总开关（默认 YES）
+//   logging      调试日志（默认 NO）
+//   enabledApps  常驻 App bid 数组（AltList ATLApplicationListMultiSelectionController 写入）；
+//                key 不存在（从未打开过选择页）时默认微信/QQ 常驻，key 一旦存在以数组为准
 #define WIPREFS_PATH       @"/var/mobile/Library/Preferences/com.huhansibuxin.notificationislandpersist.plist"
 #define WIPREFS_NOTIFY     "com.huhansibuxin.notificationislandpersist.prefschanged"
 static NSMutableSet<NSString *> *WIPersistentBIDs = nil; // 白名单：允许常驻的 bid（WIPrefEnabled/WIPrefLogging 定义在文件头日志区）
 
 static void WIReadPrefs(void) {
     @try {
-        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:WIPREFS_PATH] ?: @{};
-        WIPrefEnabled = d[@"enabled"] ? [d[@"enabled"] boolValue] : YES;
-        WIPrefLogging = d[@"logging"] ? [d[@"logging"] boolValue] : NO;
+        // v1.2.28：静态 PLIST 的开关经 Preferences→cfprefsd 写入，直读文件可能滞后；
+        // 改走 NSUserDefaults suite（cfprefsd 权威源）+Darwin 通知热加载，语义与旧版一致
+        NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:WIPREFS_DOMAIN];
+        id en = [ud objectForKey:@"enabled"];
+        WIPrefEnabled = en ? [en boolValue] : YES;
+        id lg = [ud objectForKey:@"logging"];
+        WIPrefLogging = lg ? [lg boolValue] : NO;
         [WIPersistentBIDs removeAllObjects];
-        for (NSString *k in d) {
-            if ([k hasPrefix:@"app."] && [d[k] boolValue]) {
-                NSString *bid = [k substringFromIndex:4];
-                if (bid.length) [WIPersistentBIDs addObject:bid];
+        // v1.2.28：AltList 多选页把"开着开关的 App bid 数组"整体写进 enabledApps
+        NSArray *apps = [ud arrayForKey:@"enabledApps"];
+        if (apps.count) {
+            for (NSString *b in apps) {
+                if ([b isKindOfClass:[NSString class]] && b.length) [WIPersistentBIDs addObject:b];
             }
-        }
-        // 未开关过的 App 走默认值：微信 + QQ 常驻（老板指定），显式关过的不恢复
-        for (NSString *b in @[ @"com.tencent.xin", @"com.tencent.mqq" ]) {
-            NSString *k = [@"app." stringByAppendingString:b];
-            if (d[k] == nil || [d[k] boolValue]) [WIPersistentBIDs addObject:b];
+        } else {
+            // 选择页从未保存过：默认微信 + QQ 常驻（老板指定）
+            [WIPersistentBIDs addObjectsFromArray:@[ @"com.tencent.xin", @"com.tencent.mqq" ]];
         }
     } @catch (id e) {}
 }
@@ -796,18 +830,10 @@ static void WIPrefsChangedCB(CFNotificationCenterRef center, void *observer, CFS
 // ---------- Hook 通知到达（只读，不改原生显示） ----------
 // 通知到达统一入口（v1.2.19：计数只走 bulletin 这一路；banner 路不带 count）。
 // v1.2.18 实机日志钉死：每条真实消息 bulletin 先入库、banner 后到，双路都计数 = 翻倍。
-// v1.2.22：单个 App 禁止上岛黑名单（老板点名 com.apple.shortcuts——每次注销/开机
-// 快捷指令自动化通知都会上岛）。入口拦截：不计数/不预取/不注册，全链路零痕迹。
-// v1.2.25：黑名单 TODO 落地——设置页白名单（WIPersistentBIDs）+ 总开关一起在入口拦截。
-static NSSet<NSString *> *WIForbiddenBids = nil;
-
+// v1.2.28：黑名单删除——白名单语义天然覆盖（不在 enabledApps = 不常驻），无需第二张网。
 static void WINotificationArrived(NSString *bid, BOOL count) {
     if (!bid || ![bid length]) bid = @"unknown";
     if (!WIPrefEnabled) return; // 总开关关：全链路零痕迹
-    if ([WIForbiddenBids containsObject:bid]) {
-        WILog(@"NOTIF blocked bid=%@ (forbidden)", bid);
-        return;
-    }
     if (![WIPersistentBIDs containsObject:bid]) { // v1.2.25：白名单外不常驻（老板语义：打开=常驻，关闭=不常驻）
         WILog(@"NOTIF skipped bid=%@ (not whitelisted)", bid);
         return;
@@ -846,11 +872,38 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     @try {
         NSString *bid = WIStrSel(bulletin, @"sectionID");
         NSString *bulletinID = WIStrSel(bulletin, @"bulletinID");
+        // v1.2.28：微信发送人头像捕获——iOS16 BBBulletin 无 avatar 字段（runtime dump 实锤，
+        // BBContact 只有 handle/displayName），头像走通知附件通道（BBAttachmentMetadata.URL，
+        // 通知中心圆形头像同源）。这里读 primaryAttachment 的文件 URL 登记，取图时 A 路优先。
+        // 注意：本回调在后台线程（v1.2.24 纪律），登记动作全部收口主线程。
+        NSURL *attURL = nil; NSString *attType = nil;
+        id ctx = nil;
+        @try {
+            id pa = [bulletin valueForKey:@"primaryAttachment"];
+            if (pa) {
+                attType = WIStrSel(pa, @"uniformType");
+                id u = [pa valueForKey:@"URL"];
+                if ([u isKindOfClass:[NSURL class]]) attURL = u;
+            }
+            id c = [bulletin valueForKey:@"context"];
+            if ([c isKindOfClass:[NSDictionary class]]) ctx = c;
+        } @catch (id e) {}
         // v1.2.24：_addBulletin 回调在后台线程——药丸全部状态字典收口主线程
         // （v1.2.19 跨线程裸读实锤会安全模式，同类隐患在此根除）。这里只入队不等待，
         // 主线程做的都是字典操作+入队，毫秒级，不卡 SB。
         dispatch_async(dispatch_get_main_queue(), ^{
             WILog(@"BULLETIN arrived bid=%@ id=%@", bid, bulletinID);
+            if (ctx) WILog(@"BULLETIN ctx keys=%@ bid=%@", [(NSDictionary *)ctx allKeys], bid); // v1.2.28 头像来源取证
+            if (attURL.isFileURL && [attURL path].length) {
+                BOOL changed = ![WIAvatarPath[bid] isEqualToString:[attURL path]];
+                WIAvatarPath[bid] = [attURL path];
+                if (changed && WIIconCache[bid]) { // 已有 App 图标缓存 → 作废改走头像 A 路
+                    WIIconCache[bid] = nil;
+                    [WIFailedBIDs removeObject:bid];
+                    WIFetchIconAsync(bid);
+                }
+                WILog(@"BULLETIN attach bid=%@ type=%@ path=%@", bid, attType, [attURL path]);
+            }
             WINotificationArrived(bid, YES);
         });
     } @catch (id e) { WILog(@"BBServer addBulletin exception: %@", e); }
@@ -926,7 +979,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIFetching   = [NSMutableSet set];
     WIFailedBIDs = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WIForbiddenBids = [NSSet setWithArray:@[ @"com.apple.shortcuts", @"com.github.stormbreaker.prod", @"com.apple.Health", @"com.apple.ReplayKitNotifications" ]]; // v1.2.22：禁上岛黑名单（快捷指令+GitHub+健康+录屏，恒为底线）
+    WIAvatarPath = [NSMutableDictionary dictionary];
     // v1.2.25：设置页状态装载 + Darwin 通知热加载（plist 直读不走 cfprefsd，改开关即时生效）
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
