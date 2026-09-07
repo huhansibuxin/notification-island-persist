@@ -5,6 +5,7 @@
 #import "NIPRootListController.h"
 #import <UIKit/UIKit.h>
 #import <notify.h>
+#import <objc/message.h>
 
 #define NIP_PREFS_PATH  @"/var/mobile/Library/Preferences/com.huhansibuxin.notificationislandpersist.plist"
 #define NIP_NOTIFY_NAME "com.huhansibuxin.notificationislandpersist.prefschanged"
