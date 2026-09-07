@@ -907,8 +907,8 @@ static void WIInvalidatePill(NSString *bid) {
 %new
 - (BOOL)shouldSuppressElementWhileOnCoversheet {
     // v1.2.45：跟"锁屏显示常驻"开关——默认开=不抑制（现状）；关=锁屏 coversheet 一并压掉
-    // v1.2.46：打点确认框架是否真的来问此方法
-    if (WIPrefLogging) WILog(@"LOCK-GATE suppressOnCoversheet=%d bid=%@", !WIPrefShowOnLockscreen ? 1 : 0, WIBidOf(self) ?: @"-");
+    // v1.2.48：LOCK-GATE 诊断打点删除（老板实锤锁屏开关已生效，打点使命完成）。本方法被
+    // 框架每秒几十次轮询调用，打点在场=持续格式化字符串+落盘的纯 CPU 浪费，还淹没关键事件
     return !WIPrefShowOnLockscreen;
 }
 %new
@@ -1102,8 +1102,8 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         // （v1.2.19 跨线程裸读实锤会安全模式，同类隐患在此根除）。这里只入队不等待，
         // 主线程做的都是字典操作+入队，毫秒级，不卡 SB。
         dispatch_async(dispatch_get_main_queue(), ^{
-            WILog(@"BULLETIN arrived bid=%@ id=%@", bid, bulletinID);
-            if (ctx) WILog(@"BULLETIN ctx keys=%@ bid=%@", [(NSDictionary *)ctx allKeys], bid); // v1.2.28 头像来源取证
+            // v1.2.48：与 NOTIF arrived/skipped 完全重复的 BULLETIN arrived 行打点删除
+            //（白名单外的 bulletin（shortcuts 等）此前每条都白打一行，日志刷屏）
             if (attURL.isFileURL && [attURL path].length) {
                 BOOL changed = ![WIAvatarPath[bid] isEqualToString:[attURL path]];
                 WIAvatarPath[bid] = [attURL path];
@@ -1164,20 +1164,18 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         if (![self respondsToSelector:@selector(application)]) return;
         BOOL fg = [self isEffectivelyForeground];
         NSString *bid = WIStrSel([self application], @"bundleIdentifier");
-        // v1.2.22 降噪：无药丸的 App 全静默（v1.2.21 实测 162 条里绝大多数是 fg=1 pill=0
-        // 的前台状态栏刷新噪音，下岛由下方 SCENE-FOREGROUND 自己打日志，不依赖此打点）
-        if (!WIAssertions[bid] && [WICounts[bid] integerValue] < 1) return;
-        WILog(@"SCENE-UPD bid=%@ fg=%d pill=%d", bid, fg, WIAssertions[bid] != nil);
-        if (fg && bid.length) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                @try {
-                    if (WIAssertions[bid] || [WICounts[bid] integerValue] > 0) {
-                        WILog(@"SCENE-FOREGROUND bid=%@", bid);
-                        WIInvalidatePill(bid);
-                    }
-                } @catch (id e) { WILog(@"SCENE-FOREGROUND exception: %@", e); }
-            });
-        }
+        // v1.2.48：fg/bid 判定后的状态字典守卫全部挪进主队列——本回调线程不受控，
+        // 在回调线程裸读 WIAssertions/WICounts 与主线程写方相撞 = v1.2.19/40 实锤过的
+        // 跨线程字典读写安全模式隐患，防御性收口
+        if (!fg || !bid.length) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try {
+                // v1.2.22 降噪：无药丸无计数的 App 静默（绝大多数是前台状态栏刷新噪音）
+                if (!WIAssertions[bid] && [WICounts[bid] integerValue] < 1) return;
+                WILog(@"SCENE-FOREGROUND bid=%@", bid);
+                WIInvalidatePill(bid);
+            } @catch (id e) { WILog(@"SCENE-FOREGROUND exception: %@", e); }
+        });
     } @catch (id e) {}
 }
 
@@ -1199,7 +1197,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.47 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.48 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
