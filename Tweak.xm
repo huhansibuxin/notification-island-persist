@@ -489,6 +489,33 @@ static char kWITrailingKey; // 元素 -> trailing（计数）视图（v1.2.50 �
 // 不再调 getter，容器 frame 残留大窗全宽 → 药丸图标跑到最左边看不见，老板实锤）
 static NSMutableDictionary<NSString *, UIView *> *WILeadViews = nil;
 
+static char kWILeadPinKey;  // v1.2.64 容器子类：上次见到的 origin.y（漂移补偿基准）
+
+// v1.2.64：双岛下移漂移根治容器（老板实锤：双岛时长按主岛，图标+文字整体往下沉、
+// 单岛不沉；计数在 trailing 段不跟沉）→ 坐实漂移=框架对 leading 容器本体的 origin.y
+// 偏移（双岛按更高的卡片布局把容器垂直下移），不是我们子视图坐标算错。
+// 修法：不动容器 frame（跟框架抢必然布局打架/死循环），在框架摆完之后的
+// layoutSubviews 里把"这次的 y 偏移增量"反向补到全部子视图上——内容视觉恒锚
+// 卡片顶部；单岛 origin 恒 0 → 零动作零影响。改子视图 frame 是 layoutSubviews
+// 的标准动作，不会再触发父级重布局，无连锁风险
+@interface WILeadContainerView : UIView
+@end
+@implementation WILeadContainerView
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    NSNumber *last = objc_getAssociatedObject(self, &kWILeadPinKey) ?: @0;
+    CGFloat dy = self.frame.origin.y - last.doubleValue;
+    if (dy != 0) {
+        for (UIView *sub in self.subviews)
+            sub.frame = CGRectOffset(sub.frame, 0, -dy);
+        if (WIPrefLogging) WILog(@"LEAD-PIN %@ drift %.1fpt compensated (origin.y=%.1f)",
+                                 object_getClassName(self), dy, self.frame.origin.y);
+    }
+    objc_setAssociatedObject(self, &kWILeadPinKey, @(self.frame.origin.y),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+@end
+
 // leading 容器内容：v1.2.51 一次性装配（图标恒在 + 消息 label 恒在默认隐藏）——彻底废除
 // v1.2.50 的"按 mode 换内容"（IMG_5862/5863 实锤三症状同根：框架收起/展开不保证再调
 // getter，惰性重建永远慢半拍 → 容器 frame 残留全宽=药丸图标跑到最左看不见、旧内容残留=
@@ -987,7 +1014,8 @@ static void WIInvalidatePill(NSString *bid) {
     }
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) {
-        v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 32, 32)];
+        // v1.2.64：容器换用补偿子类（单实例铁律不变——仍是一生一个，只换了类）
+        v = [[WILeadContainerView alloc] initWithFrame:CGRectMake(0, 0, 32, 32)];
         v.backgroundColor = [UIColor clearColor];
         v.clipsToBounds = YES;
         objc_setAssociatedObject(self, &kWILeadingKey, v, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1582,7 +1610,7 @@ static NSString *WIBidOfActiveGestureContainer(id vc) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.63 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.64 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
