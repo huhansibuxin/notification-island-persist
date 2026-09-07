@@ -520,6 +520,20 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
     [container addSubview:msgLb];
 }
 
+// v1.2.53：收起瞬时归位——老板定版不要"从大窗宽度慢慢缩回药丸"的渐缩过程。
+// 容器 frame 变化包进 performWithoutAnimation（防转场事务的隐式动画拖着走），
+// 再沿父视图链 removeAllAnimations 把框架胶囊自身的收缩动画直接掐掉，秒变小药丸
+static void WISnapToPill(UIView *v) {
+    [UIView performWithoutAnimation:^{
+        CGRect f = v.frame;
+        f.size = CGSizeMake(32, 32);
+        v.frame = f;
+        UILabel *msgLb = (UILabel *)[v viewWithTag:103];
+        if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
+        for (UIView *u = v; u; u = u.superview) [u.layer removeAllAnimations];
+    }];
+}
+
 // trailing：未读计数（等宽数字，紧凑自适应）
 static UIView *WIBuildCountView(NSString *bid) {
     NSInteger count = [WICounts[bid] integerValue];
@@ -818,12 +832,7 @@ static void WIInvalidatePill(NSString *bid) {
                     } else {
                         if (iv) iv.frame = CGRectMake(4, 4, 24, 24);
                         if (dot) dot.frame = CGRectMake(11, 11, 10, 10);
-                        if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
-                        CGRect f = lead.frame;
-                        if (fabs(f.size.width - 32) > 0.5 || fabs(f.size.height - 32) > 0.5) {
-                            f.size = CGSizeMake(32, 32);
-                            lead.frame = f;
-                        }
+                        WISnapToPill(lead);   // v1.2.53：瞬时归位，不渐缩
                     }
                     if (WIPrefLogging) WILog(@"LEAD-SYNC bid=%@ mode=%lld", bid, mode);
                 }
@@ -907,10 +916,8 @@ static void WIInvalidatePill(NSString *bid) {
     // v1.2.46：显隐权威=实时 mode 判定，走到这里必然该显示
     if (lb.hidden) lb.hidden = NO;
     CGRect f = lb.frame;
-    // v1.2.52：宽度按 mode 定——大窗(3)加宽到 28（文字左对齐 → 字形离卡右边缘缩进，
-    // 老板定版"数字往中心靠一点"）；药丸(2)保持 20 紧凑
-    CGFloat targetW = (liveMode == 3) ? 28.0 : 20.0;
-    if (fabs(f.size.width - targetW) > 0.5) { f.size.width = targetW; lb.frame = f; }
+    // v1.2.53：28 加宽实验失败（大窗计数反而消失，框架对 trailing 宽度敏感），回退恒 20
+    if (fabs(f.size.width - 20) > 0.5) { f.size.width = 20; lb.frame = f; }
     // v1.2.40 CPU 优化：本 getter 每帧布局被调（每秒几十次），文本没变就不 setText
     //（UILabel.text setter 内部有相等比较但仍走 ObjC 消息+字符串比较，重复设置纯浪费）
     NSString *t = ([bid isEqualToString:@"unknown"]) ? @"●" :
@@ -965,6 +972,8 @@ static void WIInvalidatePill(NSString *bid) {
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) return;
     CGSize s = size;
+    if (WIPrefLogging) WILog(@"TRANSITION size=%.0fx%.0f coord=%s live=%lld",
+                             s.width, s.height, object_getClassName(coordinator), WILiveMode(self));
     dispatch_async(dispatch_get_main_queue(), ^{
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
         if (WILiveMode(self) == 3) {
@@ -977,10 +986,7 @@ static void WIInvalidatePill(NSString *bid) {
                 if (![msgLb.text isEqualToString:t]) msgLb.text = t;
             }
         } else {
-            CGRect f = v.frame;
-            f.size = CGSizeMake(32, 32);
-            v.frame = f;
-            if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
+            WISnapToPill(v);   // v1.2.53：收起方向瞬时归位，不渐缩
         }
     });
 }
@@ -1310,7 +1316,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.52 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.53 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
