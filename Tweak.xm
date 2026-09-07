@@ -480,23 +480,18 @@ static void WIFetchIconAsync(NSString *bid) {
 }
 
 // ---------- 药丸视图（图标 + 计数；点击由框架 handleElementViewEvent 承接，勿加手势） ----------
-static char kWILeadingKey;  // 元素 -> leading（图标）视图
-static char kWITrailingKey; // 元素 -> trailing（计数）视图
-static char kWITrailingEmptyKey; // v1.2.46 trailing 空占位独立键（旧版与计数 label 共用键，
-                                 // 占位 frame 宽 0 被主岛复用 → 设了文字也看不见）
-static char kWIExpandedKey; // v1.2.49 元素 -> 大窗信息卡视图
+static char kWILeadingKey;  // 元素 -> leading 容器（v1.2.50 单实例复用，内容按 mode 重建）
+static char kWILeadingModeKey; // v1.2.50 leading 容器当前内容态（0=药丸小图标 3=大窗信息卡）
+static char kWITrailingKey; // 元素 -> trailing（计数）视图（v1.2.50 单实例复用，hidden+零宽表达无计数）
 
-// leading：来源 App 图标（32x32；图标未取到时蓝点占位，后台取到后自动替换——v1.2.2 槽位机制）
-static UIView *WIBuildIconView(NSString *bid) {
-    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 32, 32)];
-    container.backgroundColor = [UIColor clearColor];
-    container.clipsToBounds = YES;
-    // UIImageView 恒建（tag=101，槽位登记）：getter 零重活，图标后台到位后由 WIFetchIconAsync 刷图
+// leading：图标视图（32x32；图标未取到时蓝点占位）——v1.2.50 起只做"内容安装器"，
+// 容器实例由 leadingView 单实例复用（框架会缓存 getter 返回的视图，换实例=双图标/幽灵
+// 计数残影，IMG_5861 实锤）
+static void WIInstallIconContent(UIView *container, NSString *bid) {
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(4, 4, 24, 24)];
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.clipsToBounds = YES; // v1.2.39：圆角默认行为撤掉（老板实测定档方角），开关已下线
-    iv.clipsToBounds = YES;
     iv.tag = 101;
     [container addSubview:iv];
     WIRegisterIconSlot(bid, iv);
@@ -507,7 +502,6 @@ static UIView *WIBuildIconView(NSString *bid) {
         dot.tag = 102;                 // 占位蓝点，图标到位后隐藏
         [container addSubview:dot];
     }
-    return container;
 }
 
 // trailing：未读计数（等宽数字，紧凑自适应）
@@ -612,16 +606,13 @@ static void WIUpdatePillForMode(NSString *bid, long long mode) {
     }
 }
 
-// ---------- 大窗信息卡（v1.2.49，mode=3 长按展开） ----------
+// ---------- 大窗信息卡（v1.2.49 起，mode=3 长按展开） ----------
 // 老板定版布局（参考"灵动通知"效果）：上行 = 左 App 小图标(带头像走头像) + 右来信息时间(HH:mm)；
 // 下行整排 = 实际消息内容。dump 实锤本类无大窗专用视图（就 leading/trailing 三个 getter，
-// 大窗=两段拉大拼装），所以整卡从 leading 出、trailing 给零宽空占位；真实宽高由
+// 大窗=两段拉大拼装）。v1.2.50：改为"内容安装器"——leading 单实例容器复用，进大窗时把
+// 信息卡内容装进同一容器（IMG_5861 实锤换视图实例会双图标+幽灵计数残影）；真实宽高由
 // contentProviderWillTransitionToSize 转场回调校准（缺省 360x88 兜底）。
-static UIView *WIBuildExpandedView(NSString *bid) {
-    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 360, 88)];
-    container.backgroundColor = [UIColor clearColor];
-    container.clipsToBounds = YES;
-
+static void WIInstallExpandedContent(UIView *container, NSString *bid) {
     // 上行左：App 小图标（缓存+槽位机制，头像后台到位自动刷图，与药丸同源）
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(14, 10, 24, 24)];
     iv.image = WIIconForBID(bid);
@@ -661,8 +652,6 @@ static UIView *WIBuildExpandedView(NSString *bid) {
     msgLb.numberOfLines = 2;
     msgLb.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [container addSubview:msgLb];
-
-    return container;
 }
 
 // ---------- 前台 App 监听 ----------
@@ -869,24 +858,34 @@ static void WIInvalidatePill(NSString *bid) {
 }
 
 // 药丸左段：来源 App 图标
-// v1.2.49：大窗（mode=3）不再交还原生 %orig（原生是写死的 "Star Demo" demo 骨架，实锤截图），
-// 改出我们自己的信息卡（上行图标+时间、下行消息内容）。判定改读框架实时 layoutMode
-//（v1.2.46 同款口径，不依赖自维护状态表）；视图缓存复用，宽度由转场回调校准
+// v1.2.50 单实例铁律（IMG_5861 实锤）：框架会缓存 getter 返回的视图实例，按 mode 换
+// 不同实例 = 旧实例残留在层级里（双图标重叠 + 幽灵计数）。修法：永远返回同一个容器，
+// mode 切换时只清空重建容器内容（0=药丸小图标 3=大窗信息卡），mode 判定读框架实时
+// layoutMode（v1.2.46 口径）
 - (id)leadingView {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
-    if (WILiveMode(self) == 3) {
-        UIView *ev = objc_getAssociatedObject(self, &kWIExpandedKey);
-        if (!ev) {
-            ev = WIBuildExpandedView(bid);
-            objc_setAssociatedObject(self, &kWIExpandedKey, ev, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        return ev;
-    }
+    BOOL expanded = (WILiveMode(self) == 3);
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) {
-        v = WIBuildIconView(bid);
+        v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 32, 32)];
+        v.backgroundColor = [UIColor clearColor];
+        v.clipsToBounds = YES;
         objc_setAssociatedObject(self, &kWILeadingKey, v, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, &kWILeadingModeKey, @(-1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSInteger cur = [objc_getAssociatedObject(self, &kWILeadingModeKey) integerValue];
+    if (expanded && cur != 3) {
+        for (UIView *s in [v.subviews copy]) [s removeFromSuperview];
+        WIInstallExpandedContent(v, bid);
+        objc_setAssociatedObject(self, &kWILeadingModeKey, @3, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (!expanded && cur != 0) {
+        for (UIView *s in [v.subviews copy]) [s removeFromSuperview];
+        WIInstallIconContent(v, bid);
+        CGRect f = v.frame;               // 大窗期容器被拉满卡宽，回药丸态先复位
+        f.size = CGSizeMake(32, 32);
+        v.frame = f;
+        objc_setAssociatedObject(self, &kWILeadingModeKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return v;
 }
@@ -895,36 +894,30 @@ static void WIInvalidatePill(NSString *bid) {
 // v1.2.36：showCount 关 → 不显示数字，图标段照常
 // v1.2.37：占位必须是 UILabel（安全模式实锤：框架 _updateLabel:forLayoutMode: 对
 // trailing 段发 label 消息，普通 UIView 不认识选择器 → SIGABRT 三连崩）
-// v1.2.37：大窗（layoutMode=3）交还原生 %orig，同 leadingView
-// v1.2.46 根治数字消失（老板定档"用原始方法"）：显隐判定改读框架元素实时 layoutMode
-//（WILiveMode），彻底废除 v1.2.39/41 引入的 WILastMode 状态表依赖——副岛逻辑误伤
-// 主岛（状态表被清理/时序差半拍 → 误走空占位且框架缓存零宽占位）的整条根因链拔掉；
-// 空占位改独立关联键，杜绝零宽 label 被主岛复用
+// v1.2.46：显隐判定读框架元素实时 layoutMode（WILiveMode），不依赖自维护状态表
+// v1.2.50 单实例铁律（IMG_5861 实锤）：v1.2.46 的"独立空占位键"在 mode 切换时给框架
+// 换了不同实例，框架缓存旧计数 label 继续显示 = 幽灵"7"。修法：永远返回同一个 label，
+// 无计数态用 hidden=YES + 零宽表达，计数态当场恢复宽度和文本——实例恒一，无残留
 - (id)trailingView {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
     long long liveMode = WILiveMode(self);
-    // v1.2.49：大窗（mode=3）trailing 也交零宽空占位（信息卡整卡由 leading 承担，
-    // 旧版这里 %orig 会把原生 "Star Demo" 字样放出来）。占位必须是 UILabel
-    //（框架 _updateLabel:forLayoutMode: 对 trailing 发 label 消息，普通 UIView = SIGABRT）
-    if (!(WIPrefShowCount && liveMode == 2)) {
-        UILabel *empty = objc_getAssociatedObject(self, &kWITrailingEmptyKey);
-        if (!empty) {
-            empty = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 32)];
-            empty.text = @"";
-            empty.hidden = YES;
-            objc_setAssociatedObject(self, &kWITrailingEmptyKey, empty, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        return empty;
-    }
+    BOOL showCnt = (WIPrefShowCount && liveMode == 2);
     UILabel *lb = objc_getAssociatedObject(self, &kWITrailingKey);
     if (!lb) {
         lb = (UILabel *)WIBuildCountView(bid);
         objc_setAssociatedObject(self, &kWITrailingKey, lb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // v1.2.46：显隐权威=上方实时 mode 判定，走到这里必然该显示；只在真被隐藏时才置回
-    //（本 getter 每帧布局被调，无变化时不碰属性，零额外开销）
+    if (!showCnt) {
+        CGRect f = lb.frame;
+        if (!lb.hidden) lb.hidden = YES;
+        if (f.size.width != 0) { f.size.width = 0; lb.frame = f; }
+        return lb;
+    }
+    // v1.2.46：显隐权威=实时 mode 判定，走到这里必然该显示
     if (lb.hidden) lb.hidden = NO;
+    CGRect f = lb.frame;
+    if (f.size.width == 0) { f.size.width = 20; lb.frame = f; }
     // v1.2.40 CPU 优化：本 getter 每帧布局被调（每秒几十次），文本没变就不 setText
     //（UILabel.text setter 内部有相等比较但仍走 ObjC 消息+字符串比较，重复设置纯浪费）
     NSString *t = ([bid isEqualToString:@"unknown"]) ? @"●" :
@@ -969,17 +962,18 @@ static void WIInvalidatePill(NSString *bid) {
     return %orig(event);
 }
 
-// v1.2.49：大窗容器尺寸校准——展开转场时框架给真实内容尺寸，把信息卡拉满卡宽
-//（缺省 360x88 只是兜底，实机卡宽以这里为准）
+// v1.2.49：大窗容器尺寸校准——展开转场时框架给真实内容尺寸，把信息卡（leading 单实例
+// 容器）拉满卡宽（缺省 32x32 只是药丸态，实机卡宽以这里为准）
 - (void)contentProviderWillTransitionToSize:(CGSize)size inContainerView:(id)containerView transitionCoordinator:(id)coordinator {
     %orig;
     if (!WIBidOf(self)) return;
-    UIView *ev = objc_getAssociatedObject(self, &kWIExpandedKey);
-    if (!ev) return;
+    UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
+    if (!v) return;
+    CGSize s = size;
     dispatch_async(dispatch_get_main_queue(), ^{
-        CGRect f = ev.frame;
-        f.size = size;
-        ev.frame = f;
+        CGRect f = v.frame;
+        f.size = s;
+        v.frame = f;
     });
 }
 
@@ -1209,6 +1203,9 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
             // v1.2.49：大窗信息卡内容源登记（每条覆盖，主线程写）
             if ([msgText length]) WILastMsg[bid] = msgText;
             WILastMsgTime[bid] = [NSDate date];
+            if (WIPrefLogging) WILog(@"BULLETIN msg len=%ld bid=%@ first=%@",
+                                     (long)[msgText length], bid,
+                                     [msgText length] ? [msgText substringToIndex:MIN((NSUInteger)20, [msgText length])] : @"-");
             if (attURL.isFileURL && [attURL path].length) {
                 BOOL changed = ![WIAvatarPath[bid] isEqualToString:[attURL path]];
                 WIAvatarPath[bid] = [attURL path];
@@ -1304,7 +1301,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.49 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.50 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
