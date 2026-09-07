@@ -79,6 +79,42 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>药丸样式</string>
+			<key>footerText</key>
+			<string>开关即时生效。常驻圆角：药丸 App 图标圆角/方角切换。显示消息数量：关闭后药丸只显示图标不显示数字。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>常驻圆角</string>
+			<key>key</key>
+			<string>roundedIcon</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.huhansibuxin.notificationislandpersist</string>
+			<key>PostNotification</key>
+			<string>com.huhansibuxin.notificationislandpersist.prefschanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>显示消息数量</string>
+			<key>key</key>
+			<string>showCount</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.huhansibuxin.notificationislandpersist</string>
+			<key>PostNotification</key>
+			<string>com.huhansibuxin.notificationislandpersist.prefschanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>功能说明</string>
 			<key>footerText</key>
 			<string>通知在原生灵动岛显示结束后续命为常驻小药丸（左 App 图标 + 右未读计数），点击跳对应 App，打开 App 自动下屏。</string>

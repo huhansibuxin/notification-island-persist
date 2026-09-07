@@ -53,6 +53,8 @@
 // v1.2.25：日志开关（设置页，默认关）——WILog 首行 gate，关时零格式化零落盘。
 static BOOL WIPrefEnabled = YES; // 设置页全局（完整状态区在通知入口前，WILog 需要前置这两个 BOOL）
 static BOOL WIPrefLogging = NO;
+static BOOL WIPrefShowCount = YES;    // v1.2.36 药丸显示消息数量（默认开，关=只显示图标）
+static BOOL WIPrefRoundedIcon = YES;  // v1.2.36 药丸 App 图标圆角（默认开，关=方角）
 static dispatch_queue_t WILogQueue(void) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
@@ -462,7 +464,7 @@ static UIView *WIBuildIconView(NSString *bid) {
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(4, 4, 24, 24)];
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
-    iv.layer.cornerRadius = 5.5;
+    iv.layer.cornerRadius = WIPrefRoundedIcon ? 5.5 : 0; // v1.2.36 常驻圆角开关（默认圆角，历史行为）
     iv.clipsToBounds = YES;
     iv.tag = 101;
     [container addSubview:iv];
@@ -498,7 +500,8 @@ static UIView *WIBuildPillView(NSString *bid) {
     NSInteger count = [WICounts[bid] integerValue];
     if (count < 1) count = 1;
     NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
-    CGFloat w = 60.0 + ([text length] > 2 ? 12.0 : 0.0);
+    // v1.2.36：showCount 关 → 只留图标，宽度收窄（8 边距 + 20 图标 + 8 边距）
+    CGFloat w = WIPrefShowCount ? (60.0 + ([text length] > 2 ? 12.0 : 0.0)) : 36.0;
 
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 32)];
     container.backgroundColor = [UIColor blackColor];
@@ -511,7 +514,7 @@ static UIView *WIBuildPillView(NSString *bid) {
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(x, 6, 20, 20)];
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
-    iv.layer.cornerRadius = 5;
+    iv.layer.cornerRadius = WIPrefRoundedIcon ? 5 : 0; // v1.2.36 常驻圆角开关
     iv.clipsToBounds = YES;
     iv.tag = 101;
     [container addSubview:iv];
@@ -526,12 +529,14 @@ static UIView *WIBuildPillView(NSString *bid) {
     }
     x += 26;
 
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, w - x - 8, 32)];
-    lb.textColor = [UIColor whiteColor];
-    lb.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
-    lb.text = text;
-    lb.tag = 99;
-    [container addSubview:lb];
+    if (WIPrefShowCount) {
+        UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, w - x - 8, 32)];
+        lb.textColor = [UIColor whiteColor];
+        lb.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
+        lb.text = text;
+        lb.tag = 99;
+        [container addSubview:lb];
+    }
 
     return container;
 }
@@ -709,9 +714,19 @@ static void WIInvalidatePill(NSString *bid) {
 }
 
 // 药丸右段：未读计数（v1.2.0：直接返回自己视图，替换原生 "Star Demo" 文字）
+// v1.2.36：showCount 关 → 返回宽 0 透明占位（不显示数字，图标段照常）
 - (id)trailingView {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
+    if (!WIPrefShowCount) {
+        UIView *empty = objc_getAssociatedObject(self, &kWITrailingKey);
+        if (!empty) {
+            empty = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+            empty.backgroundColor = [UIColor clearColor];
+            objc_setAssociatedObject(self, &kWITrailingKey, empty, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return empty;
+    }
     UILabel *lb = objc_getAssociatedObject(self, &kWITrailingKey);
     if (!lb) {
         lb = (UILabel *)WIBuildCountView(bid);
@@ -825,6 +840,11 @@ static void WIReadPrefs(void) {
         WIPrefEnabled = en ? [en boolValue] : YES;
         id lg = d[@"logging"];
         WIPrefLogging = lg ? [lg boolValue] : NO;
+        // v1.2.36：药丸样式开关（缺键默认开——历史行为）
+        id sc = d[@"showCount"];
+        WIPrefShowCount = sc ? [sc boolValue] : YES;
+        id ri = d[@"roundedIcon"];
+        WIPrefRoundedIcon = ri ? [ri boolValue] : YES;
         [WIPersistentBIDs removeAllObjects];
         // AltList 多选页把"开着开关的 App bid 数组"整体写进 enabledApps：
         // 键值一变（Darwin 通知触发重读）→ 白名单即时更新，选中即常驻、取消即不常驻
@@ -845,7 +865,19 @@ static void WIReadPrefs(void) {
 static void WIPrefsChangedCB(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     dispatch_async(dispatch_get_main_queue(), ^{
         WIReadPrefs();
-        WILog(@"PREFS reloaded enabled=%d logging=%d whitelist=%lu", WIPrefEnabled, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
+        WILog(@"PREFS reloaded enabled=%d logging=%d showCount=%d roundedIcon=%d whitelist=%lu",
+              WIPrefEnabled, WIPrefLogging, WIPrefShowCount, WIPrefRoundedIcon, (unsigned long)WIPersistentBIDs.count);
+        // v1.2.36 样式热更新：已上屏药丸的数字显隐 + 图标圆角即时刷（不重建视图，零布局抖动）
+        for (NSString *bid in WIPillViews) {
+            UILabel *lb = (UILabel *)[WIPillViews[bid] viewWithTag:99];
+            if (lb) lb.hidden = !WIPrefShowCount;
+        }
+        for (NSString *bid in WIIconSlots) {
+            for (UIView *v in WIIconSlots[bid]) {
+                if (![v isKindOfClass:[UIImageView class]]) continue;
+                v.layer.cornerRadius = WIPrefRoundedIcon ? v.frame.size.width * 0.23 : 0;
+            }
+        }
         if (!WIPrefEnabled) {
             for (NSString *bid in [WIPillViews copy]) WIInvalidatePill(bid); // 总开关关 → 全部下屏
         } else {
@@ -1015,5 +1047,5 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                                     WIPrefsChangedCB, CFSTR(WIPREFS_NOTIFY), NULL,
                                     CFNotificationSuspensionBehaviorDeliverImmediately);
-    WILog(@"=== NotificationIslandPersist v1.2.35 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.36 loaded, springboard pid=%d ===", getpid());
 }
