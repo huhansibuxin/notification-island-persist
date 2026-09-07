@@ -54,6 +54,9 @@ jobs:
       - name: Install libSandy
         run: |
           git clone --recurse-submodules https://github.com/roothide/libSandy.git ${{ runner.temp }}/libsandy
+          # 16.5 社区 SDK 缺 xpc/xpc.h，从 runner 自带 Xcode 的 iPhoneOS SDK 补进去再编
+          XCODE_SDK=$(ls -d /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS*.sdk | sort -V | tail -1)
+          cp -R "$XCODE_SDK/usr/include/xpc" ${{ runner.temp }}/theos/sdks/iPhoneOS16.5.sdk/usr/include/
           cd ${{ runner.temp }}/libsandy
           ./install_to_theos.sh
 
