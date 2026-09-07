@@ -223,6 +223,8 @@ static UIImage *WIIconForBID(NSString *bid) {
 static NSMutableDictionary<NSString *, NSMutableArray<UIImageView *> *> *WIIconSlots = nil;
 static NSMutableSet<NSString *> *WIFetching = nil;   // 在途去重（主线程访问）
 static NSMutableSet<NSString *> *WIFailedBIDs = nil; // v1.2.24：图标获取失败名单（失败一次永久跳过，防每条消息重跑 LSApplicationProxy 全链路）
+// v1.2.28：微信发送人头像（bulletin primaryAttachment 文件路径）登记，bid -> path；取图 A 路优先读它
+static NSMutableDictionary<NSString *, NSString *> *WIAvatarPath = nil;
 
 // 把某个 UIImageView 登记到 bid 的槽位（主线程调用）
 static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
