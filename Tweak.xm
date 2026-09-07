@@ -122,6 +122,16 @@ static void WIMarkOurs(id el, NSString *bid) {
 static NSString *WIBidOf(id el) {
     return objc_getAssociatedObject(el, &kWIOursKey);
 }
+// v1.2.46：读框架元素自身的实时 layoutMode（dump 实锤原生 getter 读 _layoutMode ivar）。
+// 视图 getter 的显隐判定一律用它，不碰我们自维护的 WILastMode 状态表——
+// 状态表被清理/时序差半拍时 getter 会误判（v1.2.39-45 主岛数字消失的根因链）
+static long long WILiveMode(id provider) {
+    SEL sel = NSSelectorFromString(@"layoutMode");
+    if ([provider respondsToSelector:sel]) {
+        return ((long long (*)(id, SEL))objc_msgSend)(provider, sel);
+    }
+    return -99; // 框架没给 → 按隐藏态处理，绝不误显示
+}
 
 // ---------- 安全调用小工具（v1.2.2 重写） ----------
 // v1.2.1 崩溃根因：旧版 WITrySel 用 performSelector:（无参）调用了带参方法 iconDataForVariant:，
@@ -469,6 +479,8 @@ static void WIFetchIconAsync(NSString *bid) {
 // ---------- 药丸视图（图标 + 计数；点击由框架 handleElementViewEvent 承接，勿加手势） ----------
 static char kWILeadingKey;  // 元素 -> leading（图标）视图
 static char kWITrailingKey; // 元素 -> trailing（计数）视图
+static char kWITrailingEmptyKey; // v1.2.46 trailing 空占位独立键（旧版与计数 label 共用键，
+                                 // 占位 frame 宽 0 被主岛复用 → 设了文字也看不见）
 
 // leading：来源 App 图标（32x32；图标未取到时蓝点占位，后台取到后自动替换——v1.2.2 槽位机制）
 static UIView *WIBuildIconView(NSString *bid) {
@@ -614,7 +626,22 @@ static void WIRegisterPill(NSString *bid) {
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             if (!WIApertureVC) { WILog(@"WIRegister: no aperture VC, abort"); return; }
-            if (WIAssertions[bid]) { WIUpdatePill(bid); return; } // 已有
+            if (WIAssertions[bid]) {
+                // v1.2.46：死元素检测——用户划掉药丸后框架走自己的通道拆元素（不走我们能
+                // 观察到的 assertion invalidate，ASSERT-INVALIDATED 全天零条实锤），表里
+                // 残留死 assertion → 旧版直接跳过 → 划掉后永不常驻（老板实锤 bug，要打开
+                // 一次 App 才恢复）。判定标志：我们建的药丸视图已脱离视图树（window==nil）
+                // = 元素已死。此时先 WIInvalidatePill 走框架正式作废通道（框架账本一致——
+                // v1.2.45 裸清表在 purge 期 retain 已释放对象实锤 SIGBUS），然后落下去重新注册。
+                UIView *old = WIPillViews[bid];
+                if (old && old.window == nil) {
+                    WILog(@"STALE-DEAD pill bid=%@ (view detached), re-register", bid);
+                    WIInvalidatePill(bid);
+                } else {
+                    WIUpdatePill(bid);
+                    return;
+                }
+            }
 
             WIFetchIconAsync(bid); // v1.2.2：注册前兜底预取（幂等，NOTIF 时已取过则直接跳过）
 
@@ -754,14 +781,13 @@ static void WIInvalidatePill(NSString *bid) {
                 WILog(@"NATIVE-EL pill DOWN bid=%@", bid);
                 // v1.2.8（老板定档）：被压就不动它——alert 显示期（3-5s）结束后框架自然拉回，
                 // 不做任何强制上岛，避免打断通知显示。2s 兜底注册 + UP flush 已覆盖时序。
-            } else if (mode == 0 || mode == -1) {
-                // v1.2.45：用户在岛上手动划掉药丸 = DOWN 但非 alert 压制(reason!=4)。
-                // 旧版死 assertion 残留 → 下次通知 WIRegisterPill 见"已有"直接跳过，
-                // 永不常驻、要打开一次 App 才恢复（老板实锤 bug）。清全部状态，
-                // 下次通知重新注册；assertion 本体由框架废掉，我们只清自己的表。
-                WILog(@"DISMISSED pill bid=%@ mode=%lld reason=%lld", bid, mode, reason);
-                WICleanupPillState(bid);
             }
+            // v1.2.46：mode 0/-1 一律不动（v1.2.8 老板定档恢复）。v1.2.45 的 DISMISSED
+            // 裸清表实锤是安全模式元凶：alert 压制(mode=-1 reason=0)也会命中（13:54:16 日志），
+            // 在框架仍追踪元素时释放我们的强引用 → 元素/assertion 提前释放 →
+            // 转场结束 purge 时 _invalidatedAssertionForElement: objc_retain 已释放对象 → SIGBUS
+            //（21:51:46 崩溃栈实锤）。划掉场景改由 WIRegisterPill 死元素检测 + assertion
+            // invalidate hook（框架正式作废后才清，账本一致）承担。
         } @catch (id e) {}
     });
 }
@@ -800,19 +826,22 @@ static void WIInvalidatePill(NSString *bid) {
 // v1.2.37：占位必须是 UILabel（安全模式实锤：框架 _updateLabel:forLayoutMode: 对
 // trailing 段发 label 消息，普通 UIView 不认识选择器 → SIGABRT 三连崩）
 // v1.2.37：大窗（layoutMode=3）交还原生 %orig，同 leadingView
-// v1.2.39：副岛永远空占位——不管 showCount 开关，副岛都不显示计数
-// v1.2.41：主岛判定改 mode==2（日志实锤 mode 0/1/-1 全是副岛/隐藏态）
+// v1.2.46 根治数字消失（老板定档"用原始方法"）：显隐判定改读框架元素实时 layoutMode
+//（WILiveMode），彻底废除 v1.2.39/41 引入的 WILastMode 状态表依赖——副岛逻辑误伤
+// 主岛（状态表被清理/时序差半拍 → 误走空占位且框架缓存零宽占位）的整条根因链拔掉；
+// 空占位改独立关联键，杜绝零宽 label 被主岛复用
 - (id)trailingView {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
-    if ([WILastMode[bid] integerValue] == 3) return %orig; // 大窗交还原生
-    if (!(WIPrefShowCount && [WILastMode[bid] integerValue] == 2)) {
-        UILabel *empty = objc_getAssociatedObject(self, &kWITrailingKey);
+    long long liveMode = WILiveMode(self);
+    if (liveMode == 3) return %orig; // 大窗交还原生
+    if (!(WIPrefShowCount && liveMode == 2)) {
+        UILabel *empty = objc_getAssociatedObject(self, &kWITrailingEmptyKey);
         if (!empty) {
             empty = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 32)];
             empty.text = @"";
             empty.hidden = YES;
-            objc_setAssociatedObject(self, &kWITrailingKey, empty, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(self, &kWITrailingEmptyKey, empty, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         return empty;
     }
@@ -821,10 +850,9 @@ static void WIInvalidatePill(NSString *bid) {
         lb = (UILabel *)WIBuildCountView(bid);
         objc_setAssociatedObject(self, &kWITrailingKey, lb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // v1.2.45 自愈（老板实测 bug：数字会消失、锁屏后才回来）：走到本分支=当前判定主岛+开计数，
-    // 每帧强制 label 可见——显隐的唯一权威是 WIUpdatePillForMode（mode 切换事件驱动），
-    // 任何路径把 hidden 弄丢（视图重建/状态残留），下一帧布局（每秒几十次）立刻带回数字。
-    lb.hidden = NO;
+    // v1.2.46：显隐权威=上方实时 mode 判定，走到这里必然该显示；只在真被隐藏时才置回
+    //（本 getter 每帧布局被调，无变化时不碰属性，零额外开销）
+    if (lb.hidden) lb.hidden = NO;
     // v1.2.40 CPU 优化：本 getter 每帧布局被调（每秒几十次），文本没变就不 setText
     //（UILabel.text setter 内部有相等比较但仍走 ObjC 消息+字符串比较，重复设置纯浪费）
     NSString *t = ([bid isEqualToString:@"unknown"]) ? @"●" :
@@ -841,8 +869,13 @@ static void WIInvalidatePill(NSString *bid) {
 }
 
 // 锁屏也显示（常驻）——v1.2.45：跟"锁屏显示常驻"开关（默认开=现状；关=锁屏不显示）
+// v1.2.46：打点确认框架是否真的来问（老板实测开关关了锁屏仍显示，需定位真正闸门）
 - (BOOL)_canShowWhileLocked {
-    if (WIBidOf(self)) return WIPrefShowOnLockscreen;
+    NSString *lsBid = WIBidOf(self);
+    if (lsBid) {
+        if (WIPrefLogging) WILog(@"LOCK-GATE canShowWhileLocked bid=%@ ret=%d", lsBid, WIPrefShowOnLockscreen ? 1 : 0);
+        return WIPrefShowOnLockscreen;
+    }
     return %orig;
 }
 
@@ -874,6 +907,8 @@ static void WIInvalidatePill(NSString *bid) {
 %new
 - (BOOL)shouldSuppressElementWhileOnCoversheet {
     // v1.2.45：跟"锁屏显示常驻"开关——默认开=不抑制（现状）；关=锁屏 coversheet 一并压掉
+    // v1.2.46：打点确认框架是否真的来问此方法
+    if (WIPrefLogging) WILog(@"LOCK-GATE suppressOnCoversheet=%d bid=%@", !WIPrefShowOnLockscreen ? 1 : 0, WIBidOf(self) ?: @"-");
     return !WIPrefShowOnLockscreen;
 }
 %new
@@ -1144,5 +1179,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.45 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.46 loaded, springboard pid=%d ===", getpid());
+    WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
+          WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
