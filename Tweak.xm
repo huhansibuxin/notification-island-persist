@@ -1036,6 +1036,26 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.2：收到通知立刻后台预取图标（DYN 同款时机——视图 getter 零重活的前提）
     WIFetchIconAsync(bid);
     if (WIAssertions[bid]) {
+        // v1.2.47：划掉检测前移（v1.2.46 修复失效的根因）——v1.2.46 把死元素检测放在
+        // WIRegisterPill 里，但本入口在残留 assertion 存在时直接 WIUpdatePill 后提前
+        // return，WIRegisterPill 根本不会被调（STALE-DEAD 全天零条实锤）。用户划掉药丸
+        // 后框架走自己的拆除通道（不走我们 hook 的 assertion invalidate，ASSERT-INVALIDATED
+        // 全天零条），表里残留死 assertion → 后续每条通知都在给已脱离视图树的死视图刷数字，
+        // 永不再常驻，必须打开一次 App（SCENE-FOREGROUND → WIInvalidatePill）才恢复。
+        // 修法：通知入口先行判定药丸视图已脱离视图树（window==nil）= 元素已被划掉，
+        // 立即走框架正式作废通道清账本，再走正常注册重建。判定口径与 v1.2.46 一致
+        //（视图缺失≠死亡：元素可能已注册但还没被框架首次布局要视图，不误杀）。
+        UIView *oldPill = WIPillViews[bid];
+        if (oldPill && oldPill.window == nil) {
+            WILog(@"STALE-DEAD on notif bid=%@ (view detached), invalidate + re-register", bid);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                @try {
+                    WIInvalidatePill(bid);
+                    WIRegisterPill(bid);
+                } @catch (id e) { WILog(@"STALE-DEAD re-register exception: %@", e); }
+            });
+            return;
+        }
         dispatch_async(dispatch_get_main_queue(), ^{ WIUpdatePill(bid); });
         return;
     }
@@ -1179,7 +1199,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.46 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.47 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
