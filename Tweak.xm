@@ -1055,10 +1055,16 @@ static void WIInvalidatePill(NSString *bid) {
         UIFont *f = senderLb.font ?: [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
         if (tlb.font != f) tlb.font = f;
         tlb.textAlignment = NSTextAlignmentRight;
+        // v1.2.63：颜色/透明度跟时间 label 现取（老板实锤计数纯白、时间带 0.72 透明显灰，
+        // 两色必须统一）——不加单独一套色值
+        UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
+        if (timeLb) { tlb.textColor = timeLb.textColor; tlb.alpha = timeLb.alpha; }
     } else {
         UIFont *pf = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
         if (tlb.font != pf) tlb.font = pf;
         tlb.textAlignment = NSTextAlignmentLeft;
+        tlb.textColor = [UIColor whiteColor];
+        tlb.alpha = 1.0;   // 药丸态恢复原生纯白
     }
 }
 
@@ -1151,6 +1157,9 @@ static void WIInvalidatePill(NSString *bid) {
                 UILabel *timeLb = (UILabel *)[v viewWithTag:104];
                 CGRect sf = senderLb ? senderLb.frame : CGRectMake(18, 38, s.width - 30, 16);
                 if (senderLb && tlb.font != senderLb.font) tlb.font = senderLb.font;   // 和发送人一样大
+                // v1.2.63：颜色/透明度跟时间 label 现取（时间=白字0.72透明显灰，计数原来
+                // 纯白显白，老板实锤必须统一）
+                if (timeLb) { tlb.textColor = timeLb.textColor; tlb.alpha = timeLb.alpha; }
                 CGRect tf = tlb.frame;
                 tf.size = CGSizeMake(20, 32);
                 tf.origin.y = sf.origin.y + (sf.size.height - tf.size.height) / 2.0;   // 跟发送人行走
@@ -1419,8 +1428,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 
 // ---------- 捕获 SBSystemApertureViewController ----------
 // v1.2.62：副岛（小圆圈）长按禁用——老板要求只保留主岛（宽药丸）长按展开。
-// 长按是手势级事件（SBSystemApertureViewController._handleInteractionLongPress:，
-// dump 实锤），与元素级点击 handleElementViewEvent 无关，只能在这里拦。
 // 元素归属判定：hitTest 命中链优先，胶囊留白区兜底按窗口几何 + 12pt 余量匹配
 static NSString *WIBidUnderLongPress(UIGestureRecognizer *gr) {
     if (!gr || !gr.view || !gr.view.window) return nil;
@@ -1446,18 +1453,51 @@ static NSString *WIBidUnderLongPress(UIGestureRecognizer *gr) {
     return nil;
 }
 
+// v1.2.63：计时器回调没有手势对象——改由活动手势容器视图反查元素归属。
+// _containerViewForActiveGesture 是框架 ivar（dump 实锤），我们的元素视图是它的后代
+static BOOL WIViewHasAncestor(UIView *v, UIView *anc) {
+    for (UIView *a = v; a; a = a.superview) if (a == anc) return YES;
+    return NO;
+}
+static NSString *WIBidOfActiveGestureContainer(id vc) {
+    if (!vc) return nil;
+    static Ivar iv = NULL;
+    if (!iv) iv = class_getInstanceVariable(object_getClass(vc), "_containerViewForActiveGesture");
+    UIView *cv = iv ? object_getIvar(vc, iv) : nil;
+    if (!cv) return nil;
+    for (NSString *bid in WIPillViews)
+        if (WIPillViews[bid].window && WIViewHasAncestor(WIPillViews[bid], cv)) return bid;
+    for (NSString *bid in WILeadViews)
+        if (WILeadViews[bid].window && WIViewHasAncestor(WILeadViews[bid], cv)) return bid;
+    return nil;
+}
+
 %hook SBSystemApertureViewController
 
-// v1.2.62：副岛长按吞掉（老板定版：只有主岛宽药丸可长按展开大窗）。
-// 主岛判定=实时 liveMode==2；非我们的元素（充电/录音等原生活动）一律放行
+// v1.2.63：这里只留诊断打点不拦截——v1.2.62 实锤本方法管着整个"按下→抬起"手势
+// 生命周期（短按点击也走它），在这层吞掉副岛把短按跳转一起禁了（老板实测）
 - (void)_handleInteractionLongPress:(id)gesture {
     @try {
-        NSString *bid = WIBidUnderLongPress(gesture);
+        UIGestureRecognizer *gr = gesture;
+        if (WIPrefLogging) {
+            NSString *bid = WIBidUnderLongPress(gr);
+            WILog(@"PRESS bid=%@ state=%ld", bid ?: @"-", (long)(gr ? gr.state : -1));
+        }
+    } @catch (id e) {}
+    %orig;
+}
+
+// v1.2.63：副岛长按禁用改拦这里——长按计时器到期=纯长按确认时刻，短按（按下即抬起）
+// 永远到不了这，点击跳转天然不受影响。主岛判定=实时 liveMode==2，照常放行展开；
+// 非我们的元素（充电/录音等原生活动）一律放行
+- (void)_interactionLongPressTimerDidEnd:(id)timer {
+    @try {
+        NSString *bid = WIBidOfActiveGestureContainer(self);
         if (bid) {
             id el = WIElements[bid];
             long long m = el ? WILiveMode(el) : -99;
             if (m != 2) {
-                WILog(@"LONGPRESS-GATE swallowed bid=%@ liveMode=%lld (secondary island)", bid, m);
+                WILog(@"LONGPRESS-GATE swallowed bid=%@ liveMode=%lld (secondary island, timer)", bid, m);
                 return;
             }
             WILog(@"LONGPRESS-GATE allowed bid=%@ (main island)", bid);
@@ -1542,7 +1582,7 @@ static NSString *WIBidUnderLongPress(UIGestureRecognizer *gr) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.62 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.63 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
