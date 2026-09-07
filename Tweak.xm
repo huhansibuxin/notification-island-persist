@@ -1123,7 +1123,13 @@ static void WIInvalidatePill(NSString *bid) {
     void (^work)(void) = ^{
         [UIView performWithoutAnimation:^{
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
-        if (WILiveMode(self) == 3) {
+        // v1.2.69：副岛假展开修复（18:37:14 探针实锤 xin 407x112 live=3 → 下一帧 37x37 live=3）
+        // 框架给副岛发了大卡尺寸又立刻收回小圆点，layoutMode 却仍报 3 → 我们按 407 宽摆的
+        // 图标/文字塞进 37x37 容器 → 半个图标+空白=副岛"一直有问题"（同 v1.2.60 陷阱）。
+        // 改为尺寸驱动：只有 mode==3 且尺寸真的是大卡才按大窗摆。大窗实测 407x112，
+        // 小岛/药丸/被压态最高仅 39（133x39、170x39、159x37、37x37），门槛取 100x60 余量充足
+        BOOL bigCard = (s.width >= 100.0 && s.height >= 60.0);
+        if (WILiveMode(self) == 3 && bigCard) {
             CGRect f = v.frame;
             f.size = s;
             // v1.2.67（老板定版"直接让容器原点不要变"）：展开时把容器原点一并钉死左上角。
@@ -1177,6 +1183,10 @@ static void WIInvalidatePill(NSString *bid) {
                                          NSStringFromCGRect(tlb.frame));
             }
         } else {
+            // v1.2.69：mode==3 但尺寸不是大卡=假展开（副岛专属）→ 记一笔再回药丸，便于验证
+            if (WIPrefLogging && WILiveMode(self) == 3)
+                WILog(@"SIZE-GATE bid=%@ fake-expand mode=3 but size=%.0fx%.0f -> snapToPill",
+                      bid, s.width, s.height);
             WISnapToPill(v, objc_getAssociatedObject(self, &kWITrailingKey));   // 收起方向：立即回药丸尺寸+计数防跳
         }
         }];   // v1.2.58 performWithoutAnimation 收口
@@ -1516,7 +1526,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.68 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.69 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
