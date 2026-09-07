@@ -516,7 +516,10 @@ static UIView *WIBuildPillView(NSString *bid) {
     NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
     // v1.2.41：主岛当且仅当 mode==2（日志实锤：注册后初始呈现是 mode=1，0/1/-1 全是副岛/隐藏）
     BOOL showCnt = WIPrefShowCount && ([WILastMode[bid] integerValue] == 2);
-    CGFloat w = showCnt ? (60.0 + ([text length] > 2 ? 12.0 : 0.0)) : 36.0;
+    // v1.2.42：容器收窄 2px（36→34 / 60→58 / 三位数 72→70）——双岛并排时框架按内容宽度
+    // 向左伸展，容器偏大导致左边主岛偏左一点（老板实测：单岛正常，双岛偏左）。图标 20px 不动。
+    BOOL wide = [text length] > 2;
+    CGFloat w = showCnt ? (wide ? 70.0 : 58.0) : 34.0;
 
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 32)];
     container.backgroundColor = [UIColor blackColor];
@@ -541,11 +544,11 @@ static UIView *WIBuildPillView(NSString *bid) {
         dot.tag = 102;                 // 占位蓝点，图标到位后隐藏
         [container addSubview:dot];
     }
-    x += 26;
+    x += 22;  // v1.2.42：26→22，label 提前贴图标（右边距同步收 2px）
 
     // v1.2.41：label 恒建（hidden 控制显隐）——修构建时序 bug：注册后初始呈现 mode=1（非 2），
     // 旧版此时不建 label，后来切主岛(2)时 WIUpdatePillForMode 找不到 label → 大岛想显示数字也没得显示
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, w - x - 8, 32)];
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, w - x - 6, 32)];
     lb.textColor = [UIColor whiteColor];
     lb.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
     lb.text = text;
@@ -574,15 +577,16 @@ static void WIUpdatePillForMode(NSString *bid, long long mode) {
     UILabel *lb = (UILabel *)[v viewWithTag:99];
     BOOL showCnt = WIPrefShowCount && (mode == 2);
     if (lb) lb.hidden = !showCnt;
-    CGFloat w = showCnt ? 60.0 : 36.0;
+    // v1.2.42：与 WIBuildPillView 同步收窄（58→34，三位数 70）
+    CGFloat w = showCnt ? 58.0 : 34.0;
     CGRect f = v.frame;
     if (fabs(f.size.width - w) > 0.5) {
         f.size.width = w;
         v.frame = f;
         if (lb && !lb.hidden) {
             CGRect lf = lb.frame;
-            lf.origin.x = 34;
-            lf.size.width = w - 34 - 8;
+            lf.origin.x = 30;
+            lf.size.width = w - 30 - 6;
             lb.frame = lf;
         }
     }
@@ -1093,5 +1097,5 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.41 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.42 loaded, springboard pid=%d ===", getpid());
 }
