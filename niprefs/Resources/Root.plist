@@ -11,6 +11,8 @@
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>通知常驻岛</string>
+			<key>footerText</key>
+			<string>修改任意设置后需注销（Respring）生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -23,8 +25,6 @@
 			<true/>
 			<key>defaults</key>
 			<string>com.huhansibuxin.notificationislandpersist</string>
-			<key>PostNotification</key>
-			<string>com.huhansibuxin.notificationislandpersist.prefschanged</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -37,8 +37,6 @@
 			<false/>
 			<key>defaults</key>
 			<string>com.huhansibuxin.notificationislandpersist</string>
-			<key>PostNotification</key>
-			<string>com.huhansibuxin.notificationislandpersist.prefschanged</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -81,7 +79,7 @@
 			<key>label</key>
 			<string>药丸样式</string>
 			<key>footerText</key>
-			<string>开关即时生效。常驻圆角：药丸 App 图标圆角/方角切换。显示消息数量：关闭后药丸只显示图标不显示数字。</string>
+			<string>常驻圆角：药丸 App 图标圆角/方角切换。显示消息数量：关闭后药丸只显示图标不显示数字。修改后注销生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -94,8 +92,6 @@
 			<true/>
 			<key>defaults</key>
 			<string>com.huhansibuxin.notificationislandpersist</string>
-			<key>PostNotification</key>
-			<string>com.huhansibuxin.notificationislandpersist.prefschanged</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -108,8 +104,6 @@
 			<true/>
 			<key>defaults</key>
 			<string>com.huhansibuxin.notificationislandpersist</string>
-			<key>PostNotification</key>
-			<string>com.huhansibuxin.notificationislandpersist.prefschanged</string>
 		</dict>
 		<dict>
 			<key>cell</key>

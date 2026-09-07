@@ -816,7 +816,6 @@ static void WIInvalidatePill(NSString *bid) {
 // not whitelisted）。Choicy 自己的 Tweak.c 也不用 suiteName，用 JBROOT_PATH 拼绝对
 // 路径直读文件——照抄。文件直读无 cfprefsd 缓存，Darwin 通知触发重读即热加载。
 #define WIPREFS_DOMAIN     @"com.huhansibuxin.notificationislandpersist"
-#define WIPREFS_NOTIFY     "com.huhansibuxin.notificationislandpersist.prefschanged"
 static NSMutableSet<NSString *> *WIPersistentBIDs = nil; // 白名单：允许常驻的 bid（WIPrefEnabled/WIPrefLogging 定义在文件头日志区）
 
 // 运行时定位 prefs plist：dladdr 自定位本 dylib 真实加载路径（<jbroot>/usr/lib/TweakInject/…）
@@ -868,33 +867,9 @@ static void WIReadPrefs(void) {
     } @catch (id e) {}
 }
 
-// Darwin 通知回调（不在主线程！——CFNotificationCenterGetDarwinNotifyCenter 回调线程约束，
-// 状态更新与视图动作全部回主队列，延续 v1.2.19/v1.2.24 线程纪律）
-static void WIPrefsChangedCB(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        WIReadPrefs();
-        WILog(@"PREFS reloaded enabled=%d logging=%d showCount=%d roundedIcon=%d whitelist=%lu",
-              WIPrefEnabled, WIPrefLogging, WIPrefShowCount, WIPrefRoundedIcon, (unsigned long)WIPersistentBIDs.count);
-        // v1.2.36 样式热更新：已上屏药丸的数字显隐 + 图标圆角即时刷（不重建视图，零布局抖动）
-        for (NSString *bid in WIPillViews) {
-            UILabel *lb = (UILabel *)[WIPillViews[bid] viewWithTag:99];
-            if (lb) lb.hidden = !WIPrefShowCount;
-        }
-        for (NSString *bid in WIIconSlots) {
-            for (UIView *v in WIIconSlots[bid]) {
-                if (![v isKindOfClass:[UIImageView class]]) continue;
-                v.layer.cornerRadius = WIPrefRoundedIcon ? v.frame.size.width * 0.23 : 0;
-            }
-        }
-        if (!WIPrefEnabled) {
-            for (NSString *bid in [WIPillViews copy]) WIInvalidatePill(bid); // 总开关关 → 全部下屏
-        } else {
-            for (NSString *bid in [WIPillViews copy]) {
-                if (![WIPersistentBIDs containsObject:bid]) WIInvalidatePill(bid); // 白名单被关 → 单个下屏
-            }
-        }
-    });
-}
+// v1.2.38：实时生效整套下线（老板拍板"做不到就注销生效"）——实测切开关热刷新
+// INVALIDATE 拆药丸会引发原生 Star Demo 回退 + 图标残留错乱；prefs 只在加载时读一次，
+// 修改设置后注销（Respring）生效，链路简单可靠。
 
 // ---------- Hook 通知到达（只读，不改原生显示） ----------
 // 通知到达统一入口（v1.2.19：计数只走 bulletin 这一路；banner 路不带 count）。
@@ -1049,11 +1024,8 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIFailedBIDs = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
     WIAvatarPath = [NSMutableDictionary dictionary];
-    // v1.2.35：设置页状态装载（jbroot 直读 plist）+ Darwin 通知热加载（键值变化→重读→白名单即时更新）
+    // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
-                                    WIPrefsChangedCB, CFSTR(WIPREFS_NOTIFY), NULL,
-                                    CFNotificationSuspensionBehaviorDeliverImmediately);
-    WILog(@"=== NotificationIslandPersist v1.2.37 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.38 loaded, springboard pid=%d ===", getpid());
 }
