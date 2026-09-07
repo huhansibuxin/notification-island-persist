@@ -672,10 +672,9 @@ static void WIUpdatePillForMode(NSString *bid, long long mode) {
     BOOL showCnt = WIPrefShowCount && (mode == 2);
     if (lb) lb.hidden = !showCnt;
     // v1.2.44：与 WIBuildPillView 同步（50/62 带数字、26 只图标，基线总收 10pt）；图标随态居中
-    // v1.2.58：frame 写入包动画屏障——这是我们自己代码里最后一个裸 frame 写入点
-    //（WISnapToPill 已包）。模式切换 26↔50 宽度/图标 x 3↔6 位置变化若带隐式动画，
-    // 在框架转场期叠加=图标跳动来源之一，全部改无动画瞬移
-    [UIView performWithoutAnimation:^{
+    // v1.2.58：模式切换 26↔50 宽度/图标 x 3↔6 位置变化改走超短动画（原裸写入的隐式
+    // 长动画在框架转场期叠加=跳动；硬杀又没手感，老板定版"保留动画只是特别快"）
+    [UIView animateWithDuration:WITransDur animations:^{
         CGFloat w = showCnt ? 50.0 : 26.0;
         CGRect f = v.frame;
         UIImageView *iv = (UIImageView *)[v viewWithTag:101];
@@ -1051,10 +1050,10 @@ static void WIInvalidatePill(NSString *bid) {
     if (!v) return;
     CGSize s = size;
     // v1.2.55：主线程同步执行（异步落地=框架布局后再改 → 连锁转场=慢滑根因）
-    // v1.2.58：整体走超短动画（原隐式长动画在框架转场期叠加=展开侧微跳；硬杀没手感，
-    // 老板定版"保留动画只是特别快"）。同步写入 model 值不变（v1.2.55 链式转场根因不回归）
+    // v1.2.58：整体预钉（老板定版）：无动画直写，动画交给系统转场。同步写入 model 值
+    // 不变（v1.2.55 链式转场根因不回归）
     void (^work)(void) = ^{
-        [UIView animateWithDuration:WITransDur animations:^{
+        [UIView performWithoutAnimation:^{
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
         if (WILiveMode(self) == 3) {
             CGRect f = v.frame;
