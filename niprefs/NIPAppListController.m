@@ -74,6 +74,7 @@ static NSArray *NIPEnumerateUserApps(void) {
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
+    NIPApplySandyProfile(); // 沙盒扩展申请（幂等）
     NSString *key = [specifier propertyForKey:@"key"];
     NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:NIP_PREFS_PATH] ?: @{};
     id v = prefs[key];
@@ -84,6 +85,7 @@ static NSArray *NIPEnumerateUserApps(void) {
 }
 
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
+    NIPApplySandyProfile(); // 沙盒扩展申请（幂等）
     NSString *key = [specifier propertyForKey:@"key"];
     NSMutableDictionary *prefs = [[NSDictionary dictionaryWithContentsOfFile:NIP_PREFS_PATH] mutableCopy] ?: [NSMutableDictionary new];
     if (value) prefs[key] = value; else [prefs removeObjectForKey:key];

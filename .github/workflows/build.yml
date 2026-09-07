@@ -49,6 +49,14 @@ jobs:
           mv sdks-master/iPhoneOS16.5.sdk .
           rm -rf sdks-master master.zip
 
+      # libSandy：prefs bundle 在设置 App（沙盒进程）里读写 prefs plist 需要它申请沙盒扩展
+      # （官方集成方式：install_to_theos.sh 装 dylib+头文件进 theos，Makefile 链接 sandy）
+      - name: Install libSandy
+        run: |
+          git clone --recurse-submodules https://github.com/roothide/libSandy.git ${{ runner.temp }}/libsandy
+          cd ${{ runner.temp }}/libsandy
+          ./install_to_theos.sh
+
       - name: Build
         run: make package
 

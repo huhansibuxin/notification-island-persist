@@ -933,5 +933,5 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                                     WIPrefsChangedCB, CFSTR(WIPREFS_NOTIFY), NULL,
                                     CFNotificationSuspensionBehaviorDeliverImmediately);
-    WILog(@"=== NotificationIslandPersist v1.2.26 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.27 loaded, springboard pid=%d ===", getpid());
 }

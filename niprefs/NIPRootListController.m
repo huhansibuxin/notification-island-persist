@@ -8,6 +8,11 @@
 
 @implementation NIPRootListController
 
+void NIPApplySandyProfile(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ libSandy_applyProfile("NotificationIslandPersist"); });
+}
+
 - (NSArray *)specifiers {
     // _specifiers 是 PSListController 的受保护 ivar——直接访问会产生链接期硬符号
     // （_OBJC_IVAR_$_PSListController._specifiers），bundle 用 dynamic_lookup 时改走 KVC 零链接依赖
@@ -46,6 +51,7 @@
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
+    NIPApplySandyProfile(); // 沙盒扩展申请（幂等）
     NSString *key = [specifier propertyForKey:@"key"];
     NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:NIP_PREFS_PATH] ?: @{};
     id v = prefs[key];
@@ -54,6 +60,7 @@
 }
 
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
+    NIPApplySandyProfile(); // 沙盒扩展申请（幂等）
     NSString *key = [specifier propertyForKey:@"key"];
     NSMutableDictionary *prefs = [[NSDictionary dictionaryWithContentsOfFile:NIP_PREFS_PATH] mutableCopy] ?: [NSMutableDictionary new];
     if (value) prefs[key] = value; else [prefs removeObjectForKey:key];
