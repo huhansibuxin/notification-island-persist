@@ -514,8 +514,8 @@ static UIView *WIBuildPillView(NSString *bid) {
     NSInteger count = [WICounts[bid] integerValue];
     if (count < 1) count = 1;
     NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
-    // v1.2.39：副岛（mode=0）永远无计数只留图标；主岛按 showCount 开关
-    BOOL showCnt = WIPrefShowCount && ([WILastMode[bid] integerValue] != 0);
+    // v1.2.41：主岛当且仅当 mode==2（日志实锤：注册后初始呈现是 mode=1，0/1/-1 全是副岛/隐藏）
+    BOOL showCnt = WIPrefShowCount && ([WILastMode[bid] integerValue] == 2);
     CGFloat w = showCnt ? (60.0 + ([text length] > 2 ? 12.0 : 0.0)) : 36.0;
 
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 32)];
@@ -543,14 +543,15 @@ static UIView *WIBuildPillView(NSString *bid) {
     }
     x += 26;
 
-    if (showCnt) {
-        UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, w - x - 8, 32)];
-        lb.textColor = [UIColor whiteColor];
-        lb.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
-        lb.text = text;
-        lb.tag = 99;
-        [container addSubview:lb];
-    }
+    // v1.2.41：label 恒建（hidden 控制显隐）——修构建时序 bug：注册后初始呈现 mode=1（非 2），
+    // 旧版此时不建 label，后来切主岛(2)时 WIUpdatePillForMode 找不到 label → 大岛想显示数字也没得显示
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, w - x - 8, 32)];
+    lb.textColor = [UIColor whiteColor];
+    lb.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
+    lb.text = text;
+    lb.tag = 99;
+    lb.hidden = !showCnt;
+    [container addSubview:lb];
 
     return container;
 }
@@ -562,13 +563,16 @@ static void WIUpdatePill(NSString *bid) {
     if (lb) lb.text = [NSString stringWithFormat:@"%ld", (long)[WICounts[bid] integerValue]];
 }
 
-// v1.2.39 副岛规则（老板定档）：副岛（mode=0 压缩态）永远不显示计数只留图标，
-// 主岛（mode=2）按"显示消息数量"开关——事件驱动，setLayoutMode 切换时刷缓存视图
+// v1.2.41 主/副岛判定（v1.2.39 日志实锤纠错）：
+//   mode 2 = 主岛大药丸（UP）；mode 1 = min 小岛（注册后初始呈现竟是 1）；mode 0 = 被压；mode -1 = 隐藏态。
+//   → 主岛当且仅当 mode==2；其余全部按副岛处理：永远不显示计数只留图标。
+//   同时修构建时序 bug：注册后初始 mode=1 时旧版不建 label，后来变主岛(2)时无 label 可显示
+//   → 大岛只有图标没数字（实测截图实锤）。改为恒建 label 用 hidden 控制显隐。
 static void WIUpdatePillForMode(NSString *bid, long long mode) {
     UIView *v = WIPillViews[bid];
     if (!v) return;
     UILabel *lb = (UILabel *)[v viewWithTag:99];
-    BOOL showCnt = WIPrefShowCount && (mode != 0);
+    BOOL showCnt = WIPrefShowCount && (mode == 2);
     if (lb) lb.hidden = !showCnt;
     CGFloat w = showCnt ? 60.0 : 36.0;
     CGRect f = v.frame;
@@ -774,12 +778,13 @@ static void WIInvalidatePill(NSString *bid) {
 // v1.2.37：占位必须是 UILabel（安全模式实锤：框架 _updateLabel:forLayoutMode: 对
 // trailing 段发 label 消息，普通 UIView 不认识选择器 → SIGABRT 三连崩）
 // v1.2.37：大窗（layoutMode=3）交还原生 %orig，同 leadingView
-// v1.2.39：副岛（mode=0）永远空占位——不管 showCount 开关，副岛都不显示计数
+// v1.2.39：副岛永远空占位——不管 showCount 开关，副岛都不显示计数
+// v1.2.41：主岛判定改 mode==2（日志实锤 mode 0/1/-1 全是副岛/隐藏态）
 - (id)trailingView {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
     if ([WILastMode[bid] integerValue] == 3) return %orig; // 大窗交还原生
-    if (!(WIPrefShowCount && [WILastMode[bid] integerValue] != 0)) {
+    if (!(WIPrefShowCount && [WILastMode[bid] integerValue] == 2)) {
         UILabel *empty = objc_getAssociatedObject(self, &kWITrailingKey);
         if (!empty) {
             empty = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 32)];
@@ -1088,5 +1093,5 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.40 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.41 loaded, springboard pid=%d ===", getpid());
 }
