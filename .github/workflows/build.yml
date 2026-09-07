@@ -68,7 +68,9 @@ jobs:
                               -e 's/API_AVAILABLE\((macos\(([0-9._]+)\))\)/API_AVAILABLE(macos(\2), ios(\2))/g' \
                               -e 's/API_UNAVAILABLE\(ios\)//g' {} \;
           cd ${{ runner.temp }}/libsandy
-          ./install_to_theos.sh
+          # ONLY_LIBRARY=1：只编 libsandy.dylib 本体（我们只需要它+头文件），
+          # 跳过 sandyd/SandyProxy 子项目——SandyProxy 自带 TARGET 用 iPhoneOS14.5.sdk，CI 未装会挂
+          ONLY_LIBRARY=1 ./install_to_theos.sh
 
       - name: Build
         run: make package
