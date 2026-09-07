@@ -702,9 +702,12 @@ static void WIInvalidatePill(NSString *bid) {
 }
 
 // 药丸左段：来源 App 图标（v1.2.0：直接返回自己视图，替换原生 star）
+// v1.2.37：大窗展开（layoutMode=3）整段交还原生 %orig——大窗里不再注入我们的图标，
+// 修长按双图标重影（大窗原生内容 + 我们注入的图标并存 = 两个图标，老板定性）
 - (id)leadingView {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
+    if ([WILastMode[bid] integerValue] == 3) return %orig; // 大窗交还原生
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) {
         v = WIBuildIconView(bid);
@@ -714,15 +717,20 @@ static void WIInvalidatePill(NSString *bid) {
 }
 
 // 药丸右段：未读计数（v1.2.0：直接返回自己视图，替换原生 "Star Demo" 文字）
-// v1.2.36：showCount 关 → 返回宽 0 透明占位（不显示数字，图标段照常）
+// v1.2.36：showCount 关 → 不显示数字，图标段照常
+// v1.2.37：占位必须是 UILabel（安全模式实锤：框架 _updateLabel:forLayoutMode: 对
+// trailing 段发 label 消息，普通 UIView 不认识选择器 → SIGABRT 三连崩）
+// v1.2.37：大窗（layoutMode=3）交还原生 %orig，同 leadingView
 - (id)trailingView {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
+    if ([WILastMode[bid] integerValue] == 3) return %orig; // 大窗交还原生
     if (!WIPrefShowCount) {
-        UIView *empty = objc_getAssociatedObject(self, &kWITrailingKey);
+        UILabel *empty = objc_getAssociatedObject(self, &kWITrailingKey);
         if (!empty) {
-            empty = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
-            empty.backgroundColor = [UIColor clearColor];
+            empty = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 32)];
+            empty.text = @"";
+            empty.hidden = YES;
             objc_setAssociatedObject(self, &kWITrailingKey, empty, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         return empty;
@@ -1047,5 +1055,5 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                                     WIPrefsChangedCB, CFSTR(WIPREFS_NOTIFY), NULL,
                                     CFNotificationSuspensionBehaviorDeliverImmediately);
-    WILog(@"=== NotificationIslandPersist v1.2.36 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.37 loaded, springboard pid=%d ===", getpid());
 }
