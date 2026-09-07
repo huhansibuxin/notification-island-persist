@@ -516,10 +516,10 @@ static UIView *WIBuildPillView(NSString *bid) {
     NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
     // v1.2.41：主岛当且仅当 mode==2（日志实锤：注册后初始呈现是 mode=1，0/1/-1 全是副岛/隐藏）
     BOOL showCnt = WIPrefShowCount && ([WILastMode[bid] integerValue] == 2);
-    // v1.2.42：容器收窄 2px（36→34 / 60→58 / 三位数 72→70）——双岛并排时框架按内容宽度
-    // 向左伸展，容器偏大导致左边主岛偏左一点（老板实测：单岛正常，双岛偏左）。图标 20px 不动。
+    // v1.2.43：容器在 v1.2.41 基线上总共收窄 6pt（36→30 / 60→54 / 72→66，老板指示再收 4pt）。
+    // 图标 20px 大小不动；icon-only 态图标居中(x=5)，带数字态 x=8。
     BOOL wide = [text length] > 2;
-    CGFloat w = showCnt ? (wide ? 70.0 : 58.0) : 34.0;
+    CGFloat w = showCnt ? (wide ? 66.0 : 54.0) : 30.0;
 
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 32)];
     container.backgroundColor = [UIColor blackColor];
@@ -527,7 +527,7 @@ static UIView *WIBuildPillView(NSString *bid) {
     container.clipsToBounds = YES;
     container.userInteractionEnabled = YES;
 
-    CGFloat x = 8;
+    CGFloat x = showCnt ? 8 : 5;
     // UIImageView 恒建（tag=101，槽位登记）：getter 零重活，图标后台到位后自动刷图（v1.2.2）
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(x, 6, 20, 20)];
     iv.image = WIIconForBID(bid);      // 只读缓存
@@ -577,9 +577,11 @@ static void WIUpdatePillForMode(NSString *bid, long long mode) {
     UILabel *lb = (UILabel *)[v viewWithTag:99];
     BOOL showCnt = WIPrefShowCount && (mode == 2);
     if (lb) lb.hidden = !showCnt;
-    // v1.2.42：与 WIBuildPillView 同步收窄（58→34，三位数 70）
-    CGFloat w = showCnt ? 58.0 : 34.0;
+    // v1.2.43：与 WIBuildPillView 同步（54/66 带数字、30 只图标，总收 6pt）；图标随态居中
+    CGFloat w = showCnt ? 54.0 : 30.0;
     CGRect f = v.frame;
+    UIImageView *iv = (UIImageView *)[v viewWithTag:101];
+    if (iv) iv.frame = CGRectMake(showCnt ? 8 : 5, 6, 20, 20);
     if (fabs(f.size.width - w) > 0.5) {
         f.size.width = w;
         v.frame = f;
@@ -1097,5 +1099,5 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.42 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.43 loaded, springboard pid=%d ===", getpid());
 }
