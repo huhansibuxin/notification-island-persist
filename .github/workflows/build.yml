@@ -59,14 +59,10 @@ jobs:
           cd ${{ runner.temp }}/altlist
           sed -i '' '/_PRIVATE_FRAMEWORKS/d' Makefile
           make clean
-          make FINALPACKAGE=1 TARGET=iphone:clang:16.5:15.0 THEOS_PACKAGE_SCHEME=rootless \
+          make FINALPACKAGE=1 TARGET=iphone:clang:16.5:15.0 THEOS_PACKAGE_SCHEME=${{ matrix.variant }} \
             AltList_LDFLAGS="-install_name @rpath/AltList.framework/AltList -Wl,-undefined,dynamic_lookup"
-          cp -Rv ./.theos/obj/AltList.framework ${{ runner.temp }}/theos/lib/iphone/rootless/
-          make clean
-          make FINALPACKAGE=1 TARGET=iphone:clang:16.5:15.0 THEOS_PACKAGE_SCHEME=roothide \
-            AltList_LDFLAGS="-install_name @rpath/AltList.framework/AltList -Wl,-undefined,dynamic_lookup"
-          mkdir -p ${{ runner.temp }}/theos/lib/iphone/roothide
-          cp -Rv ./.theos/obj/AltList.framework ${{ runner.temp }}/theos/lib/iphone/roothide/
+          mkdir -p ${{ runner.temp }}/theos/lib/iphone/${{ matrix.variant }}
+          cp -Rv ./.theos/obj/AltList.framework ${{ runner.temp }}/theos/lib/iphone/${{ matrix.variant }}/
 
       - name: Build
         run: make package
