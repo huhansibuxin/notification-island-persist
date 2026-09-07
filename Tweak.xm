@@ -568,6 +568,15 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
         v.frame = f;
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
         if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
+        // v1.2.70：图标/蓝点复位——进大窗时它们被挪到 (18,8)/(25,15)（setLayoutMode exp
+        // 分支 + 转场大窗分支），正常退出大窗由 wasExp 分支负责复位，但**假展开**（mode
+        // 恒为 3、尺寸 407x112→37x37，副岛专属）不经过 setLayoutMode，只走本函数 →
+        // 图标停在大窗位置塞进 32x32 容器右缘 42 超界被裁半（老板截图实锤"图标只有一半"，
+        // 同 v1.2.59"小岛展开半个图标"）。复位放进本函数=回药丸态的唯一权威路径，幂等
+        UIImageView *iv = (UIImageView *)[v viewWithTag:101];
+        if (iv) iv.frame = CGRectMake(4, 4, 24, 24);
+        UIView *dot = [v viewWithTag:102];
+        if (dot) dot.frame = CGRectMake(11, 11, 10, 10);
         UILabel *timeLb = (UILabel *)[v viewWithTag:104];
         if (timeLb && !timeLb.hidden) timeLb.hidden = YES;
         UILabel *senderLb = (UILabel *)[v viewWithTag:105];
@@ -1526,7 +1535,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.69 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.70 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
