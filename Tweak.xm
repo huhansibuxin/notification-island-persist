@@ -1006,6 +1006,9 @@ static void WIInvalidatePill(NSString *bid) {
     if (!bid) return %orig;
     long long liveMode = WILiveMode(self);
     // v1.2.51：大窗(3)也显示计数（老板定版布局：大窗右上角放计数，时间显示已下线）
+    // v1.2.61：大窗计数继续用原生这个 label（不新建），只由转场回调把它的落点从
+    // 灵动岛药丸位置（被摄像头挡住显示不全，老板截图实锤"白点就是 1"）挪到
+    // 时间正下方、与发送人同行的位置
     BOOL showCnt = (WIPrefShowCount && (liveMode == 2 || liveMode == 3));
     UILabel *lb = objc_getAssociatedObject(self, &kWITrailingKey);
     if (!lb) {
@@ -1109,6 +1112,17 @@ static void WIInvalidatePill(NSString *bid) {
                 timeLb.frame = CGRectMake(s.width - 126, 10, 94, 16);
                 NSString *ts = WITimeString(WILastMsgTime[bid]);
                 if (![timeLb.text isEqualToString:ts]) timeLb.text = ts;
+            }
+            // v1.2.61：把原生 trailing 计数挪出摄像头盲区（老板截图实锤白点=被挡的"1"）
+            // ——时间正下方、与发送人同行。只挪 origin，尺寸保持原生 20x32 不动
+            //（v1.2.53 实锤动宽度框架就不摆它）；中心 y=30+16=46 与发送人(y=38 h=16)对齐，
+            // 右缘 x+20=s.width-32 与时间右缘竖对齐
+            UILabel *tlb = objc_getAssociatedObject(self, &kWITrailingKey);
+            if (tlb) {
+                tlb.frame = CGRectMake(s.width - 52, 30, 20, 32);
+                if (WIPrefLogging) WILog(@"CNT-MOVE bid=%@ superview=%s frame=%@",
+                                         bid, object_getClassName(tlb.superview),
+                                         NSStringFromCGRect(tlb.frame));
             }
         } else {
             WISnapToPill(v, objc_getAssociatedObject(self, &kWITrailingKey));   // 收起方向：立即回药丸尺寸+计数防跳
@@ -1446,7 +1460,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.59 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.61 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
