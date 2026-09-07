@@ -78,10 +78,24 @@ static void WILog(NSString *fmt, ...) {
                 [fm createFileAtPath:path contents:nil attributes:nil];
             }
             NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+            if (!fh) {
+                [fm createFileAtPath:path contents:nil attributes:nil];
+                fh = [NSFileHandle fileHandleForWritingAtPath:path];
+            }
             if (fh) {
-                [fh seekToEndOfFile];
-                [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-                [fh closeFile];
+                // v1.2.40：超 1MB 轮转（长期开日志防无限增长写爆盘）
+                NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+                if ([attrs fileSize] > 1024 * 1024) {
+                    [fh closeFile];
+                    [fm removeItemAtPath:path error:nil];
+                    [fm createFileAtPath:path contents:nil attributes:nil];
+                    fh = [NSFileHandle fileHandleForWritingAtPath:path];
+                }
+                if (fh) {
+                    [fh seekToEndOfFile];
+                    [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+                    [fh closeFile];
+                }
             }
         } @catch (id e) {}
     });
@@ -692,9 +706,14 @@ static void WIInvalidatePill(NSString *bid) {
 // → UP(mode=2 r=1) 也触发 flush；DOWN 记录 + 6s 强制拉起；其余组合去重打点（找 alert 元素本尊信号）
 - (void)setLayoutMode:(long long)mode reason:(long long)reason {
     %orig(mode, reason);
-    @try {
-        NSString *bid = WIBidOf(self);
-        if (bid) {
+    // v1.2.40 安全审计修复：本 hook 的调用线程不受我们控制（框架布局线程/主线程都可能来），
+    // 旧版直接读写 WILastMode/WIModeSeen 字典 = 跨线程并发读写 NSMutableDictionary，
+    // 与每帧读这些字典的视图 getter（主线程）相撞 → 偶发安全模式（v1.2.19 同类裸读写实锤过）。
+    // 修复：associated object 读（线程安全）拿 bid 后，全部状态操作收口主线程。
+    NSString *bid = WIBidOf(self);
+    if (!bid) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
             // v1.2.39：mode 变化去重打点（确认副岛真实 mode 值）+ 事件驱动刷视图
             if (!WIModeSeen[bid]) WIModeSeen[bid] = [NSMutableSet set];
             if (![WIModeSeen[bid] containsObject:@(mode)]) {
@@ -704,14 +723,10 @@ static void WIInvalidatePill(NSString *bid) {
             NSNumber *old = WILastMode[bid];
             WILastMode[bid] = @(mode);
             if (!old || [old longLongValue] != mode) {
-                // 主岛(2)↔副岛(0)切换：主线程刷缓存视图（计数显隐/宽度收放）+ 清 trailing
+                // 主岛(2)↔副岛(0)切换：刷缓存视图（计数显隐/宽度收放）+ 清 trailing
                 // 关联缓存（框架下次要视图时按新 mode 重建），零轮询
-                void (^work)(void) = ^{
-                    WIUpdatePillForMode(bid, mode);
-                    objc_setAssociatedObject(self, &kWITrailingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                };
-                if ([NSThread isMainThread]) work();
-                else dispatch_async(dispatch_get_main_queue(), work);
+                WIUpdatePillForMode(bid, mode);
+                objc_setAssociatedObject(self, &kWITrailingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             if (mode == 2 && reason == 1) {
                 WILog(@"NATIVE-EL pill UP bid=%@", bid);
@@ -721,9 +736,8 @@ static void WIInvalidatePill(NSString *bid) {
                 // v1.2.8（老板定档）：被压就不动它——alert 显示期（3-5s）结束后框架自然拉回，
                 // 不做任何强制上岛，避免打断通知显示。2s 兜底注册 + UP flush 已覆盖时序。
             }
-            return;
-        }
-    } @catch (id e) {}
+        } @catch (id e) {}
+    });
 }
 
 // 药丸（最小态）视图：图标 + 计数（直接返回自己的紧凑视图，v1.1.0 实测药丸由 leading+trailing 拼成）
@@ -780,8 +794,11 @@ static void WIInvalidatePill(NSString *bid) {
         lb = (UILabel *)WIBuildCountView(bid);
         objc_setAssociatedObject(self, &kWITrailingKey, lb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    lb.text = ([bid isEqualToString:@"unknown"]) ? @"●" :
-              [NSString stringWithFormat:@"%ld", (long)MAX(1, (long)[WICounts[bid] integerValue])];
+    // v1.2.40 CPU 优化：本 getter 每帧布局被调（每秒几十次），文本没变就不 setText
+    //（UILabel.text setter 内部有相等比较但仍走 ObjC 消息+字符串比较，重复设置纯浪费）
+    NSString *t = ([bid isEqualToString:@"unknown"]) ? @"●" :
+                  [NSString stringWithFormat:@"%ld", (long)MAX(1, (long)[WICounts[bid] integerValue])];
+    if (![lb.text isEqualToString:t]) lb.text = t;
     return lb;
 }
 
@@ -1028,7 +1045,12 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 
 - (void)_didUpdateClientSettingsWithDiff:(id)diff transitionContext:(id)ctx {
     %orig;
+    // v1.2.40 安全审计修复：isEffectivelyForeground/application 是按 iOS16 dump 写的编译期
+    // 声明直接调——其他机型/系统小版本若缺这两个方法 = unrecognized selector = 一装就进
+    // 安全模式（老板反馈有用户如此）。运行时先验再调，缺方法静默跳过（零功能损失）。
     @try {
+        if (![self respondsToSelector:@selector(isEffectivelyForeground)]) return;
+        if (![self respondsToSelector:@selector(application)]) return;
         BOOL fg = [self isEffectivelyForeground];
         NSString *bid = WIStrSel([self application], @"bundleIdentifier");
         // v1.2.22 降噪：无药丸的 App 全静默（v1.2.21 实测 162 条里绝大多数是 fg=1 pill=0
@@ -1066,5 +1088,5 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.39 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.40 loaded, springboard pid=%d ===", getpid());
 }
