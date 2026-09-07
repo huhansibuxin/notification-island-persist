@@ -53,21 +53,6 @@ jobs:
       # 官方 install_to_theos.sh 只装默认(要 14.5 SDK)+rootless 两个 scheme，且其 Makefile 声明
       # PRIVATE_FRAMEWORKS = Preferences（16.5 社区 SDK 缺 Preferences.tbd 会挂）——
       # 处理：sed 删掉该声明改用 dynamic_lookup + make 命令行覆盖 TARGET，rootless/roothide 各编一份
-      - name: Install AltList
-        run: |
-          git clone --depth 1 https://github.com/opa334/AltList.git ${{ runner.temp }}/altlist
-          cd ${{ runner.temp }}/altlist
-          sed -i '' '/_PRIVATE_FRAMEWORKS/d' Makefile
-          make clean
-          # install_name 用 @loader_path（framework 内嵌进我们 bundle 的 Frameworks/ 子目录，
-          # 见 niprefs/Makefile internal-stage）：dyld 原生相对解析，不依赖 jbroot 路径重映射。
-          # 三个 jbroot 系路径全试过全挂：@rpath(无人解析)、/var/jb(沙盒不可达)、/.jbroot(仅
-          # RootHidePatcher 转换过的二进制才有运行时重映射，CI 直出的包没有)。
-          make FINALPACKAGE=1 TARGET=iphone:clang:16.5:15.0 THEOS_PACKAGE_SCHEME=${{ matrix.variant }} \
-            AltList_LDFLAGS="-install_name @loader_path/Frameworks/AltList.framework/AltList -Wl,-undefined,dynamic_lookup"
-          mkdir -p ${{ runner.temp }}/theos/lib/iphone/${{ matrix.variant }}
-          cp -Rv ./.theos/obj/AltList.framework ${{ runner.temp }}/theos/lib/iphone/${{ matrix.variant }}/
-
       - name: Build
         run: make package
 
