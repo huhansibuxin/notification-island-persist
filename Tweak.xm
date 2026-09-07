@@ -1115,8 +1115,8 @@ static void WIInvalidatePill(NSString *bid) {
     if (!v) return;
     CGSize s = size;
     // v1.2.59 诊断：双岛展开乱排查——转场尺寸序列 + 归因 bid（对照 LEAD-EXP 判断内容/尺寸错位）
-    if (WIPrefLogging) WILog(@"TRANSITION bid=%@ size=%.0fx%.0f live=%lld",
-                             bid, s.width, s.height, WILiveMode(self));
+    if (WIPrefLogging) WILog(@"TRANSITION bid=%@ size=%.0fx%.0f live=%lld leadOrigin=%.1f,%.1f",
+                             bid, s.width, s.height, WILiveMode(self), v.frame.origin.x, v.frame.origin.y);
     // v1.2.55：主线程同步执行（异步落地=框架布局后再改 → 连锁转场=慢滑根因）
     // v1.2.58：整体预钉（老板定版）：无动画直写，动画交给系统转场。同步写入 model 值
     // 不变（v1.2.55 链式转场根因不回归）
@@ -1126,7 +1126,14 @@ static void WIInvalidatePill(NSString *bid) {
         if (WILiveMode(self) == 3) {
             CGRect f = v.frame;
             f.size = s;
+            // v1.2.67（老板定版"直接让容器原点不要变"）：展开时把容器原点一并钉死左上角。
+            // 药丸态容器是 32x32，双岛场景框架按更高的卡片布局会把它往下放（origin.y>0），
+            // 只改 size 不改 origin → 偏移残留 → 我们锚顶的内容整包下沉（单岛不漂双岛漂）。
+            // 这里只是给容器 frame 赋个值，没有子类、没有 layoutSubviews、没有兜底补偿
+            f.origin = CGPointZero;
             v.frame = f;
+            if (WIPrefLogging && (s.height > 0)) WILog(@"LEAD-ORIGIN bid=%@ pinned origin=%.1f,%.1f size=%.0fx%.0f",
+                                                       bid, f.origin.x, f.origin.y, s.width, s.height);
             if (msgLb) {
                 // v1.2.56：消息下移让位发送人行（y 28→56），最多两排不变
                 // v1.2.57：x 12→18 与图标对齐（老板实机截图定版：消息太靠左不好看）
@@ -1450,27 +1457,49 @@ static NSString *WIBidUnderLongPress(UIGestureRecognizer *gr) {
         CGRect f = CGRectInset([c convertRect:c.bounds toView:nil], -12, -12);
         if (CGRectContainsPoint(f, pt)) return bid;
     }
+    // v1.2.67：胶囊留白更宽时（老板实测 PRESS bid=- 命中不到），补一层"父视图(框架胶囊段)
+    // 几何"兜底——我们的视图只是胶囊里的一小块，父视图才覆盖整个可点区域
+    for (NSString *bid in WIPillViews) {
+        UIView *c = WIPillViews[bid];
+        if (!c.window || !c.superview) continue;
+        CGRect f = CGRectInset([c.superview convertRect:c.superview.bounds toView:nil], -6, -6);
+        if (CGRectContainsPoint(f, pt)) return bid;
+    }
+    for (NSString *bid in WILeadViews) {
+        UIView *c = WILeadViews[bid];
+        if (!c.window || !c.superview) continue;
+        CGRect f = CGRectInset([c.superview convertRect:c.superview.bounds toView:nil], -6, -6);
+        if (CGRectContainsPoint(f, pt)) return bid;
+    }
     return nil;
 }
 
-// v1.2.63：计时器回调没有手势对象——改由活动手势容器视图反查元素归属。
-// _containerViewForActiveGesture 是框架 ivar（dump 实锤），我们的元素视图是它的后代
+// v1.2.67：活动手势容器（框架 ivar）——双岛同容器场景用它收集全部候选，不取"第一个"
 static BOOL WIViewHasAncestor(UIView *v, UIView *anc) {
     for (UIView *a = v; a; a = a.superview) if (a == anc) return YES;
     return NO;
 }
-static NSString *WIBidOfActiveGestureContainer(id vc) {
+static UIView *WIActiveGestureContainer(id vc) {
     if (!vc) return nil;
     static Ivar iv = NULL;
     if (!iv) iv = class_getInstanceVariable(object_getClass(vc), "_containerViewForActiveGesture");
-    UIView *cv = iv ? object_getIvar(vc, iv) : nil;
-    if (!cv) return nil;
-    for (NSString *bid in WIPillViews)
-        if (WIPillViews[bid].window && WIViewHasAncestor(WIPillViews[bid], cv)) return bid;
-    for (NSString *bid in WILeadViews)
-        if (WILeadViews[bid].window && WIViewHasAncestor(WILeadViews[bid], cv)) return bid;
-    return nil;
+    return iv ? object_getIvar(vc, iv) : nil;
 }
+static NSArray<NSString *> *WICandidateBids(id vc, NSString *pressBid) {
+    UIView *cv = WIActiveGestureContainer(vc);
+    NSMutableArray *out = [NSMutableArray array];
+    if (pressBid) [out addObject:pressBid];
+    for (NSString *bid in WIPillViews) {
+        UIView *c = WIPillViews[bid];
+        if (c.window && WIViewHasAncestor(c, cv) && ![out containsObject:bid]) [out addObject:bid];
+    }
+    for (NSString *bid in WILeadViews) {
+        UIView *c = WILeadViews[bid];
+        if (c.window && WIViewHasAncestor(c, cv) && ![out containsObject:bid]) [out addObject:bid];
+    }
+    return out;
+}
+static NSString *WILastPressBid = nil;   // v1.2.67：按下时确认的元素（计时器回调复用以消歧义）
 
 %hook SBSystemApertureViewController
 
@@ -1479,10 +1508,12 @@ static NSString *WIBidOfActiveGestureContainer(id vc) {
 - (void)_handleInteractionLongPress:(id)gesture {
     @try {
         UIGestureRecognizer *gr = gesture;
-        if (WIPrefLogging) {
-            NSString *bid = WIBidUnderLongPress(gr);
-            WILog(@"PRESS bid=%@ state=%ld", bid ?: @"-", (long)(gr ? gr.state : -1));
-        }
+        NSString *bid = WIBidUnderLongPress(gr);
+        // v1.2.67：记下按下时确认的元素供计时器回调复用（消"双岛同容器"归属歧义）；
+        // 手势结束/取消(>=3)即清，防残留污染下一轮
+        if (gr && gr.state >= 3) WILastPressBid = nil;
+        else if (bid) WILastPressBid = bid;
+        if (WIPrefLogging) WILog(@"PRESS bid=%@ state=%ld", bid ?: @"-", (long)(gr ? gr.state : -1));
     } @catch (id e) {}
     %orig;
 }
@@ -1492,16 +1523,20 @@ static NSString *WIBidOfActiveGestureContainer(id vc) {
 // 非我们的元素（充电/录音等原生活动）一律放行
 - (void)_interactionLongPressTimerDidEnd:(id)timer {
     @try {
-        NSString *bid = WIBidOfActiveGestureContainer(self);
-        if (bid) {
-            id el = WIElements[bid];
-            long long m = el ? WILiveMode(el) : -99;
-            if (m != 2) {
-                WILog(@"LONGPRESS-GATE swallowed bid=%@ liveMode=%lld (secondary island, timer)", bid, m);
-                return;
-            }
-            WILog(@"LONGPRESS-GATE allowed bid=%@ (main island)", bid);
+        // v1.2.67：v1.2.66 实锤主岛长按也被禁——双岛时容器归属取到了副岛(mode!=2)就吞。
+        // 改判据：候选里**只要有一个是主岛(mode==2) 就一律放行**（保守，绝不误杀主岛）；
+        // 只有全部候选都不是主岛（=确实按在副岛/小圆圈上）才吞
+        NSArray *cands = WICandidateBids(self, WILastPressBid);
+        BOOL hasMain = NO;
+        for (NSString *b in cands) {
+            id el = WIElements[b];
+            if (el && WILiveMode(el) == 2) hasMain = YES;
         }
+        if (cands.count && !hasMain) {
+            WILog(@"LONGPRESS-GATE swallowed bids=%@ (all secondary)", cands);
+            return;
+        }
+        if (WIPrefLogging) WILog(@"LONGPRESS-GATE allowed bids=%@ (main present=%d)", cands, hasMain ? 1 : 0);
     } @catch (id e) {}
     %orig;
 }
@@ -1582,7 +1617,7 @@ static NSString *WIBidOfActiveGestureContainer(id vc) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.66 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.67 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
