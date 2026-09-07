@@ -577,6 +577,11 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
             tf.origin.x = 32; tf.origin.y = 0;
             tf.size.width = 20; tf.size.height = 32;
             tlb.frame = tf;
+            // v1.2.62：大窗态框架会经 _updateLabel:forLayoutMode: 把计数换成大号字体
+            //（老板实锤"数字太大"），退出大窗时这里同步恢复药丸字体，防残留
+            UIFont *pillFont = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
+            if (tlb.font != pillFont) tlb.font = pillFont;
+            tlb.textAlignment = NSTextAlignmentLeft;
         }
     }];
 }
@@ -1034,6 +1039,29 @@ static void WIInvalidatePill(NSString *bid) {
     return lb;
 }
 
+// v1.2.62：大窗计数变大字的根因——框架切布局模式时经本方法重设 trailing 字体/文本
+//（dump 实锤方法存在；v1.2.37 崩溃实锤它会向 trailing 发 label 消息），大窗态给的是
+// 原生大号字体 → 老板实锤"数字太大"。修法：框架改完我们就改回来——大窗(3)用发送人
+// 同款字体（老板定版"和发消息人一样大"），其余模式恢复药丸字体。恒一 label 不换实例
+- (void)_updateLabel:(id)arg0 forLayoutMode:(long long)mode {
+    %orig;
+    NSString *bid = WIBidOf(self);
+    if (!bid) return;
+    UILabel *tlb = objc_getAssociatedObject(self, &kWITrailingKey);
+    if (!tlb || tlb != arg0) return;   // 只管我们自己的计数 label
+    if (mode == 3) {
+        UIView *lead = objc_getAssociatedObject(self, &kWILeadingKey);
+        UILabel *senderLb = (UILabel *)[lead viewWithTag:105];
+        UIFont *f = senderLb.font ?: [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        if (tlb.font != f) tlb.font = f;
+        tlb.textAlignment = NSTextAlignmentRight;
+    } else {
+        UIFont *pf = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
+        if (tlb.font != pf) tlb.font = pf;
+        tlb.textAlignment = NSTextAlignmentLeft;
+    }
+}
+
 // 唯一标识
 - (id)elementIdentifier {
     NSString *bid = WIBidOf(self);
@@ -1113,13 +1141,21 @@ static void WIInvalidatePill(NSString *bid) {
                 NSString *ts = WITimeString(WILastMsgTime[bid]);
                 if (![timeLb.text isEqualToString:ts]) timeLb.text = ts;
             }
-            // v1.2.61：把原生 trailing 计数挪出摄像头盲区（老板截图实锤白点=被挡的"1"）
-            // ——时间正下方、与发送人同行。只挪 origin，尺寸保持原生 20x32 不动
-            //（v1.2.53 实锤动宽度框架就不摆它）；中心 y=30+16=46 与发送人(y=38 h=16)对齐，
-            // 右缘 x+20=s.width-32 与时间右缘竖对齐
+            // v1.2.62（老板定版"跟着发件人走，不要单独一套"）：不再写死 y=30，
+            // y/字体全部从发送人 label 现取——y 与发送人行垂直居中，右缘与时间
+            // label 右缘对齐，中间自然空出消息区。尺寸仍保持原生 20x32 不动
+            //（v1.2.53 实锤动宽度框架就不摆它）
             UILabel *tlb = objc_getAssociatedObject(self, &kWITrailingKey);
             if (tlb) {
-                tlb.frame = CGRectMake(s.width - 52, 30, 20, 32);
+                UILabel *senderLb = (UILabel *)[v viewWithTag:105];
+                UILabel *timeLb = (UILabel *)[v viewWithTag:104];
+                CGRect sf = senderLb ? senderLb.frame : CGRectMake(18, 38, s.width - 30, 16);
+                if (senderLb && tlb.font != senderLb.font) tlb.font = senderLb.font;   // 和发送人一样大
+                CGRect tf = tlb.frame;
+                tf.size = CGSizeMake(20, 32);
+                tf.origin.y = sf.origin.y + (sf.size.height - tf.size.height) / 2.0;   // 跟发送人行走
+                tf.origin.x = (timeLb ? CGRectGetMaxX(timeLb.frame) : s.width - 32) - tf.size.width;  // 右缘跟时间对齐
+                tlb.frame = tf;
                 if (WIPrefLogging) WILog(@"CNT-MOVE bid=%@ superview=%s frame=%@",
                                          bid, object_getClassName(tlb.superview),
                                          NSStringFromCGRect(tlb.frame));
@@ -1382,7 +1418,53 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 %end
 
 // ---------- 捕获 SBSystemApertureViewController ----------
+// v1.2.62：副岛（小圆圈）长按禁用——老板要求只保留主岛（宽药丸）长按展开。
+// 长按是手势级事件（SBSystemApertureViewController._handleInteractionLongPress:，
+// dump 实锤），与元素级点击 handleElementViewEvent 无关，只能在这里拦。
+// 元素归属判定：hitTest 命中链优先，胶囊留白区兜底按窗口几何 + 12pt 余量匹配
+static NSString *WIBidUnderLongPress(UIGestureRecognizer *gr) {
+    if (!gr || !gr.view || !gr.view.window) return nil;
+    UIWindow *win = gr.view.window;
+    CGPoint pt = [gr locationInView:win];
+    UIView *hit = [win hitTest:pt withEvent:nil];
+    for (UIView *a = hit; a; a = a.superview) {
+        for (NSString *bid in WIPillViews) if (WIPillViews[bid] == a) return bid;
+        for (NSString *bid in WILeadViews) if (WILeadViews[bid] == a) return bid;
+    }
+    for (NSString *bid in WIPillViews) {
+        UIView *c = WIPillViews[bid];
+        if (!c.window) continue;
+        CGRect f = CGRectInset([c convertRect:c.bounds toView:nil], -12, -12);
+        if (CGRectContainsPoint(f, pt)) return bid;
+    }
+    for (NSString *bid in WILeadViews) {
+        UIView *c = WILeadViews[bid];
+        if (!c.window) continue;
+        CGRect f = CGRectInset([c convertRect:c.bounds toView:nil], -12, -12);
+        if (CGRectContainsPoint(f, pt)) return bid;
+    }
+    return nil;
+}
+
 %hook SBSystemApertureViewController
+
+// v1.2.62：副岛长按吞掉（老板定版：只有主岛宽药丸可长按展开大窗）。
+// 主岛判定=实时 liveMode==2；非我们的元素（充电/录音等原生活动）一律放行
+- (void)_handleInteractionLongPress:(id)gesture {
+    @try {
+        NSString *bid = WIBidUnderLongPress(gesture);
+        if (bid) {
+            id el = WIElements[bid];
+            long long m = el ? WILiveMode(el) : -99;
+            if (m != 2) {
+                WILog(@"LONGPRESS-GATE swallowed bid=%@ liveMode=%lld (secondary island)", bid, m);
+                return;
+            }
+            WILog(@"LONGPRESS-GATE allowed bid=%@ (main island)", bid);
+        }
+    } @catch (id e) {}
+    %orig;
+}
 
 - (void)viewDidLoad {
     %orig;
@@ -1460,7 +1542,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.61 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.62 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
