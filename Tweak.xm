@@ -253,6 +253,9 @@ static NSMutableSet<NSString *> *WIFetching = nil;   // 在途去重（主线程
 static NSMutableSet<NSString *> *WIFailedBIDs = nil; // v1.2.24：图标获取失败名单（失败一次永久跳过，防每条消息重跑 LSApplicationProxy 全链路）
 // v1.2.28：微信发送人头像（bulletin primaryAttachment 文件路径）登记，bid -> path；取图 A 路优先读它
 static NSMutableDictionary<NSString *, NSString *> *WIAvatarPath = nil;
+// v1.2.49：大窗信息卡内容源（BBServer 入库时登记，主线程读写；不清账，下一条到来即覆盖）
+static NSMutableDictionary<NSString *, NSString *> *WILastMsg = nil;      // bid -> 最后一条消息内容
+static NSMutableDictionary<NSString *, NSDate *> *WILastMsgTime = nil;   // bid -> 最后一条消息到达时间
 
 // 把某个 UIImageView 登记到 bid 的槽位（主线程调用）
 static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
@@ -481,6 +484,7 @@ static char kWILeadingKey;  // 元素 -> leading（图标）视图
 static char kWITrailingKey; // 元素 -> trailing（计数）视图
 static char kWITrailingEmptyKey; // v1.2.46 trailing 空占位独立键（旧版与计数 label 共用键，
                                  // 占位 frame 宽 0 被主岛复用 → 设了文字也看不见）
+static char kWIExpandedKey; // v1.2.49 元素 -> 大窗信息卡视图
 
 // leading：来源 App 图标（32x32；图标未取到时蓝点占位，后台取到后自动替换——v1.2.2 槽位机制）
 static UIView *WIBuildIconView(NSString *bid) {
@@ -608,6 +612,59 @@ static void WIUpdatePillForMode(NSString *bid, long long mode) {
     }
 }
 
+// ---------- 大窗信息卡（v1.2.49，mode=3 长按展开） ----------
+// 老板定版布局（参考"灵动通知"效果）：上行 = 左 App 小图标(带头像走头像) + 右来信息时间(HH:mm)；
+// 下行整排 = 实际消息内容。dump 实锤本类无大窗专用视图（就 leading/trailing 三个 getter，
+// 大窗=两段拉大拼装），所以整卡从 leading 出、trailing 给零宽空占位；真实宽高由
+// contentProviderWillTransitionToSize 转场回调校准（缺省 360x88 兜底）。
+static UIView *WIBuildExpandedView(NSString *bid) {
+    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 360, 88)];
+    container.backgroundColor = [UIColor clearColor];
+    container.clipsToBounds = YES;
+
+    // 上行左：App 小图标（缓存+槽位机制，头像后台到位自动刷图，与药丸同源）
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(14, 10, 24, 24)];
+    iv.image = WIIconForBID(bid);
+    iv.contentMode = UIViewContentModeScaleAspectFit;
+    iv.clipsToBounds = YES;
+    iv.tag = 101;
+    [container addSubview:iv];
+    WIRegisterIconSlot(bid, iv);
+    if (!iv.image) {
+        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(21, 17, 10, 10)];
+        dot.backgroundColor = [UIColor systemBlueColor];
+        dot.layer.cornerRadius = 5;
+        dot.tag = 102;                 // 占位蓝点，图标到位后隐藏
+        [container addSubview:dot];
+    }
+
+    // 上行右：来信息时间
+    UILabel *timeLb = [[UILabel alloc] initWithFrame:CGRectMake(264, 13, 82, 18)];
+    timeLb.textColor = [UIColor whiteColor];
+    timeLb.alpha = 0.72;
+    timeLb.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    timeLb.textAlignment = NSTextAlignmentRight;
+    static NSDateFormatter *fmt = nil;
+    static dispatch_once_t onceT;
+    dispatch_once(&onceT, ^{ fmt = [[NSDateFormatter alloc] init]; fmt.dateFormat = @"HH:mm"; });
+    NSDate *t = WILastMsgTime[bid];
+    timeLb.text = t ? [fmt stringFromDate:t] : @"";
+    timeLb.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin; // 钉右上角
+    [container addSubview:timeLb];
+
+    // 下行整排：实际消息内容
+    UILabel *msgLb = [[UILabel alloc] initWithFrame:CGRectMake(14, 42, 332, 38)];
+    msgLb.textColor = [UIColor whiteColor];
+    msgLb.font = [UIFont systemFontOfSize:15];
+    msgLb.text = WILastMsg[bid] ?: @"";
+    msgLb.lineBreakMode = NSLineBreakByTruncatingTail;
+    msgLb.numberOfLines = 2;
+    msgLb.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [container addSubview:msgLb];
+
+    return container;
+}
+
 // ---------- 前台 App 监听 ----------
 // v1.2.5 删除 KVO frontmostApplication 全套（v1.2.1 挪迟装配/v1.2.3 改抑制通道都试过）：
 // iOS16 SBApplicationController 无此属性，KVO 永不触发（日志零条 FRONT changed），纯死代码。
@@ -635,8 +692,13 @@ static void WIRegisterPill(NSString *bid) {
                 // v1.2.45 裸清表在 purge 期 retain 已释放对象实锤 SIGBUS），然后落下去重新注册。
                 UIView *old = WIPillViews[bid];
                 if (old && old.window == nil) {
-                    WILog(@"STALE-DEAD pill bid=%@ (view detached), re-register", bid);
+                    // v1.2.49：与通知入口同款计数保留判定（0/-1=框架压制拆的，延续计数；
+                    // 可见态消失=用户划掉，从 1 重计）
+                    long long lm = WILastMode[bid] ? [WILastMode[bid] longLongValue] : 99;
+                    NSNumber *savedCount = (lm == 0 || lm == -1) ? WICounts[bid] : nil;
+                    WILog(@"STALE-DEAD pill bid=%@ (view detached, lastMode=%lld), re-register", bid, lm);
                     WIInvalidatePill(bid);
+                    if (savedCount) WICounts[bid] = savedCount;
                 } else {
                     WIUpdatePill(bid);
                     return;
@@ -806,13 +868,21 @@ static void WIInvalidatePill(NSString *bid) {
     return v;
 }
 
-// 药丸左段：来源 App 图标（v1.2.0：直接返回自己视图，替换原生 star）
-// v1.2.37：大窗展开（layoutMode=3）整段交还原生 %orig——大窗里不再注入我们的图标，
-// 修长按双图标重影（大窗原生内容 + 我们注入的图标并存 = 两个图标，老板定性）
+// 药丸左段：来源 App 图标
+// v1.2.49：大窗（mode=3）不再交还原生 %orig（原生是写死的 "Star Demo" demo 骨架，实锤截图），
+// 改出我们自己的信息卡（上行图标+时间、下行消息内容）。判定改读框架实时 layoutMode
+//（v1.2.46 同款口径，不依赖自维护状态表）；视图缓存复用，宽度由转场回调校准
 - (id)leadingView {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
-    if ([WILastMode[bid] integerValue] == 3) return %orig; // 大窗交还原生
+    if (WILiveMode(self) == 3) {
+        UIView *ev = objc_getAssociatedObject(self, &kWIExpandedKey);
+        if (!ev) {
+            ev = WIBuildExpandedView(bid);
+            objc_setAssociatedObject(self, &kWIExpandedKey, ev, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return ev;
+    }
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) {
         v = WIBuildIconView(bid);
@@ -834,7 +904,9 @@ static void WIInvalidatePill(NSString *bid) {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
     long long liveMode = WILiveMode(self);
-    if (liveMode == 3) return %orig; // 大窗交还原生
+    // v1.2.49：大窗（mode=3）trailing 也交零宽空占位（信息卡整卡由 leading 承担，
+    // 旧版这里 %orig 会把原生 "Star Demo" 字样放出来）。占位必须是 UILabel
+    //（框架 _updateLabel:forLayoutMode: 对 trailing 发 label 消息，普通 UIView = SIGABRT）
     if (!(WIPrefShowCount && liveMode == 2)) {
         UILabel *empty = objc_getAssociatedObject(self, &kWITrailingEmptyKey);
         if (!empty) {
@@ -895,6 +967,20 @@ static void WIInvalidatePill(NSString *bid) {
         return YES;
     }
     return %orig(event);
+}
+
+// v1.2.49：大窗容器尺寸校准——展开转场时框架给真实内容尺寸，把信息卡拉满卡宽
+//（缺省 360x88 只是兜底，实机卡宽以这里为准）
+- (void)contentProviderWillTransitionToSize:(CGSize)size inContainerView:(id)containerView transitionCoordinator:(id)coordinator {
+    %orig;
+    if (!WIBidOf(self)) return;
+    UIView *ev = objc_getAssociatedObject(self, &kWIExpandedKey);
+    if (!ev) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CGRect f = ev.frame;
+        f.size = size;
+        ev.frame = f;
+    });
 }
 
 // ---------- 抗抑制三件套（%new，抖音隐藏状态栏场景的关键） ----------
@@ -1047,10 +1133,17 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         //（视图缺失≠死亡：元素可能已注册但还没被框架首次布局要视图，不误杀）。
         UIView *oldPill = WIPillViews[bid];
         if (oldPill && oldPill.window == nil) {
-            WILog(@"STALE-DEAD on notif bid=%@ (view detached), invalidate + re-register", bid);
+            // v1.2.49：计数保留判定（老板实测"发着发着清零重计"根因）——WILastMode 0/-1 =
+            // 元素是框架压制期拆的（非用户划掉），计数必须延续；2/1/3 = 药丸可见时消失 =
+            // 用户划掉（已处理），维持"从 1 重计"原语义。快照在作废前取，作废清账后回填
+            long long lm = WILastMode[bid] ? [WILastMode[bid] longLongValue] : 99;
+            BOOL keepCount = (lm == 0 || lm == -1);
+            WILog(@"STALE-DEAD on notif bid=%@ (view detached, lastMode=%lld), invalidate + re-register", bid, lm);
             dispatch_async(dispatch_get_main_queue(), ^{
                 @try {
+                    NSNumber *savedCount = keepCount ? WICounts[bid] : nil;
                     WIInvalidatePill(bid);
+                    if (savedCount) WICounts[bid] = savedCount;
                     WIRegisterPill(bid);
                 } @catch (id e) { WILog(@"STALE-DEAD re-register exception: %@", e); }
             });
@@ -1087,12 +1180,24 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         // 注意：本回调在后台线程（v1.2.24 纪律），登记动作全部收口主线程。
         // v1.2.48：bulletinID/ctx 两个取值随重复打点一并删除（只为已删日志服务的死变量）
         NSURL *attURL = nil; NSString *attType = nil;
+        // v1.2.49：消息内容捕获——BBContent {title, subtitle, message}（dump 实锤），
+        // 微信 title=发送人、message=正文；大窗信息卡下行显示用
+        NSString *msgText = nil;
         @try {
             id pa = [bulletin valueForKey:@"primaryAttachment"];
             if (pa) {
                 attType = WIStrSel(pa, @"uniformType");
                 id u = [pa valueForKey:@"URL"];
                 if ([u isKindOfClass:[NSURL class]]) attURL = u;
+            }
+            id content = [bulletin valueForKey:@"content"];
+            if (content) {
+                id m = [content valueForKey:@"message"];
+                if ([m isKindOfClass:[NSString class]] && [m length]) msgText = m;
+                if (!msgText) {
+                    id t = [content valueForKey:@"title"];
+                    if ([t isKindOfClass:[NSString class]] && [t length]) msgText = t;
+                }
             }
         } @catch (id e) {}
         // v1.2.24：_addBulletin 回调在后台线程——药丸全部状态字典收口主线程
@@ -1101,6 +1206,9 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         dispatch_async(dispatch_get_main_queue(), ^{
             // v1.2.48：与 NOTIF arrived/skipped 完全重复的 BULLETIN arrived 行打点删除
             //（白名单外的 bulletin（shortcuts 等）此前每条都白打一行，日志刷屏）
+            // v1.2.49：大窗信息卡内容源登记（每条覆盖，主线程写）
+            if ([msgText length]) WILastMsg[bid] = msgText;
+            WILastMsgTime[bid] = [NSDate date];
             if (attURL.isFileURL && [attURL path].length) {
                 BOOL changed = ![WIAvatarPath[bid] isEqualToString:[attURL path]];
                 WIAvatarPath[bid] = [attURL path];
@@ -1191,10 +1299,12 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WILastMode   = [NSMutableDictionary dictionary];
     WIModeSeen   = [NSMutableDictionary dictionary];
     WIAvatarPath = [NSMutableDictionary dictionary];
+    WILastMsg = [NSMutableDictionary dictionary];     // v1.2.49 大窗信息卡内容源
+    WILastMsgTime = [NSMutableDictionary dictionary];
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.48 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.49 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
