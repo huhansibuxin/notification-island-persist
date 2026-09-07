@@ -514,7 +514,7 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
         [container addSubview:dot];
     }
     // 消息 label（大窗专用，药丸态隐藏；frame 由转场回调按真实卡尺寸摆放，先给合理兜底）
-    UILabel *msgLb = [[UILabel alloc] initWithFrame:CGRectMake(18, 56, 330, 50)];
+    UILabel *msgLb = [[UILabel alloc] initWithFrame:CGRectMake(33, 56, 315, 50)];
     msgLb.textColor = [UIColor whiteColor];
     msgLb.font = [UIFont systemFontOfSize:15];
     msgLb.text = WILastMsg[bid] ?: @"";
@@ -536,7 +536,7 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
     [container addSubview:timeLb];
 
     // v1.2.56：发送人 label（老板定版：夹在图标和消息中间，消息下移让位）
-    UILabel *senderLb = [[UILabel alloc] initWithFrame:CGRectMake(18, 38, 330, 16)];
+    UILabel *senderLb = [[UILabel alloc] initWithFrame:CGRectMake(33, 38, 315, 16)];
     senderLb.textColor = [UIColor whiteColor];
     senderLb.alpha = 0.92;
     senderLb.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
@@ -890,8 +890,8 @@ static void WIInvalidatePill(NSString *bid) {
                         UIImageView *iv = (UIImageView *)[lead viewWithTag:101];
                         UIView *dot = [lead viewWithTag:102];
                         [UIView performWithoutAnimation:^{   // v1.2.58 预钉定版：无动画直写
-                            if (iv) iv.frame = CGRectMake(18, 8, 24, 24);
-                            if (dot) dot.frame = CGRectMake(25, 15, 10, 10);
+                            if (iv) iv.frame = CGRectMake(33, 8, 24, 24);
+                            if (dot) dot.frame = CGRectMake(40, 15, 10, 10);
                             UILabel *senderLb = (UILabel *)[lead viewWithTag:105];
                             if (senderLb) {
                                 NSString *sn = WILastSender[bid] ?: @"";
@@ -1139,20 +1139,20 @@ static void WIInvalidatePill(NSString *bid) {
             if (msgLb) {
                 // v1.2.56：消息下移让位发送人行（y 28→56），最多两排不变
                 // v1.2.57：x 12→18 与图标对齐（老板实机截图定版：消息太靠左不好看）
-                msgLb.frame = CGRectMake(18, 56, s.width - 30, MAX(18, s.height - 62));
+                msgLb.frame = CGRectMake(33, 56, s.width - 45, MAX(18, s.height - 62));
                 NSString *t = WILastMsg[bid] ?: @"";
                 if (![msgLb.text isEqualToString:t]) msgLb.text = t;
             }
             UILabel *senderLb = (UILabel *)[v viewWithTag:105];
             if (senderLb) {
-                senderLb.frame = CGRectMake(18, 38, s.width - 30, 16);
+                senderLb.frame = CGRectMake(33, 38, s.width - 45, 16);
                 NSString *sn = WILastSender[bid] ?: @"";
                 if (![senderLb.text isEqualToString:sn]) senderLb.text = sn;
             }
             // v1.2.54：时间 label 钉右上角（按真实卡宽）+ 刷新内容；v1.2.55 左移 20pt（老板定版）
             UILabel *timeLb = (UILabel *)[v viewWithTag:104];
             if (timeLb) {
-                timeLb.frame = CGRectMake(s.width - 126, 10, 94, 16);
+                timeLb.frame = CGRectMake(s.width - 116, 10, 94, 16);
                 NSString *ts = WITimeString(WILastMsgTime[bid]);
                 if (![timeLb.text isEqualToString:ts]) timeLb.text = ts;
             }
@@ -1164,7 +1164,7 @@ static void WIInvalidatePill(NSString *bid) {
             if (tlb) {
                 UILabel *senderLb = (UILabel *)[v viewWithTag:105];
                 UILabel *timeLb = (UILabel *)[v viewWithTag:104];
-                CGRect sf = senderLb ? senderLb.frame : CGRectMake(18, 38, s.width - 30, 16);
+                CGRect sf = senderLb ? senderLb.frame : CGRectMake(33, 38, s.width - 45, 16);
                 if (senderLb && tlb.font != senderLb.font) tlb.font = senderLb.font;   // 和发送人一样大
                 // v1.2.63：颜色/透明度跟时间 label 现取（时间=白字0.72透明显灰，计数原来
                 // 纯白显白，老板实锤必须统一）
@@ -1172,7 +1172,7 @@ static void WIInvalidatePill(NSString *bid) {
                 CGRect tf = tlb.frame;
                 tf.size = CGSizeMake(20, 32);
                 tf.origin.y = sf.origin.y + (sf.size.height - tf.size.height) / 2.0;   // 跟发送人行走
-                tf.origin.x = (timeLb ? CGRectGetMaxX(timeLb.frame) : s.width - 32) - tf.size.width;  // 右缘跟时间对齐
+                tf.origin.x = (timeLb ? CGRectGetMaxX(timeLb.frame) : s.width - 22) - tf.size.width;  // 右缘跟时间对齐（时间已左移10）
                 tlb.frame = tf;
             }
         } else if (WILiveMode(self) == 3) {
@@ -1184,11 +1184,11 @@ static void WIInvalidatePill(NSString *bid) {
             WISnapToPill(v, tlb);
             [UIView performWithoutAnimation:^{
                 CGRect f = v.frame;
-                f.origin = CGPointMake(14.0, 4.0);   // 图标在 v 内 (4,4) → 绝对 (18,8) 与主岛展开一致
+                f.origin = CGPointMake(29.0, 4.0);   // 图标在 v 内 (4,4) → 绝对 (33,8) 与主岛展开一致(左内容+15pt)
                 v.frame = f;
                 if (tlb) {
                     CGRect tf = tlb.frame;
-                    tf.origin.x = WICardWidth - 52.0;
+                    tf.origin.x = WICardWidth - 42.0;   // 右上角时间槽左移10pt(离右缘远一点)
                     tf.origin.y = 8.0;
                     tf.size = CGSizeMake(20.0, 32.0);
                     tlb.frame = tf;
@@ -1533,7 +1533,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.73 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.74 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
