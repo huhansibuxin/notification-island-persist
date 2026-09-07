@@ -517,9 +517,10 @@ static UIView *WIBuildPillView(NSString *bid) {
     // v1.2.41：主岛当且仅当 mode==2（日志实锤：注册后初始呈现是 mode=1，0/1/-1 全是副岛/隐藏）
     BOOL showCnt = WIPrefShowCount && ([WILastMode[bid] integerValue] == 2);
     // v1.2.43：容器在 v1.2.41 基线上总共收窄 6pt（36→30 / 60→54 / 72→66，老板指示再收 4pt）。
-    // 图标 20px 大小不动；icon-only 态图标居中(x=5)，带数字态 x=8。
+    // v1.2.44：再收 4pt——基线总共收 10pt（36→26 / 60→50 / 72→62，老板实测 6pt 还不够）。
+    // 图标 20px 大小不动；icon-only 态图标居中(x=3)，带数字态 x=6、数字紧贴(x=28)。
     BOOL wide = [text length] > 2;
-    CGFloat w = showCnt ? (wide ? 66.0 : 54.0) : 30.0;
+    CGFloat w = showCnt ? (wide ? 62.0 : 50.0) : 26.0;
 
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 32)];
     container.backgroundColor = [UIColor blackColor];
@@ -527,7 +528,7 @@ static UIView *WIBuildPillView(NSString *bid) {
     container.clipsToBounds = YES;
     container.userInteractionEnabled = YES;
 
-    CGFloat x = showCnt ? 8 : 5;
+    CGFloat x = showCnt ? 6 : 3;
     // UIImageView 恒建（tag=101，槽位登记）：getter 零重活，图标后台到位后自动刷图（v1.2.2）
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(x, 6, 20, 20)];
     iv.image = WIIconForBID(bid);      // 只读缓存
@@ -548,7 +549,7 @@ static UIView *WIBuildPillView(NSString *bid) {
 
     // v1.2.41：label 恒建（hidden 控制显隐）——修构建时序 bug：注册后初始呈现 mode=1（非 2），
     // 旧版此时不建 label，后来切主岛(2)时 WIUpdatePillForMode 找不到 label → 大岛想显示数字也没得显示
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, w - x - 6, 32)];
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, w - x - 4, 32)];
     lb.textColor = [UIColor whiteColor];
     lb.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
     lb.text = text;
@@ -577,18 +578,18 @@ static void WIUpdatePillForMode(NSString *bid, long long mode) {
     UILabel *lb = (UILabel *)[v viewWithTag:99];
     BOOL showCnt = WIPrefShowCount && (mode == 2);
     if (lb) lb.hidden = !showCnt;
-    // v1.2.43：与 WIBuildPillView 同步（54/66 带数字、30 只图标，总收 6pt）；图标随态居中
-    CGFloat w = showCnt ? 54.0 : 30.0;
+    // v1.2.44：与 WIBuildPillView 同步（50/62 带数字、26 只图标，基线总收 10pt）；图标随态居中
+    CGFloat w = showCnt ? 50.0 : 26.0;
     CGRect f = v.frame;
     UIImageView *iv = (UIImageView *)[v viewWithTag:101];
-    if (iv) iv.frame = CGRectMake(showCnt ? 8 : 5, 6, 20, 20);
+    if (iv) iv.frame = CGRectMake(showCnt ? 6 : 3, 6, 20, 20);
     if (fabs(f.size.width - w) > 0.5) {
         f.size.width = w;
         v.frame = f;
         if (lb && !lb.hidden) {
             CGRect lf = lb.frame;
-            lf.origin.x = 30;
-            lf.size.width = w - 30 - 6;
+            lf.origin.x = 28;
+            lf.size.width = w - 28 - 4;
             lb.frame = lf;
         }
     }
@@ -1099,5 +1100,5 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.43 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.44 loaded, springboard pid=%d ===", getpid());
 }
