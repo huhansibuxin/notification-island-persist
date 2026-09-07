@@ -46,8 +46,10 @@ static NSArray *NIPEnumerateUserApps(void) {
 @implementation NIPAppListController
 
 - (NSArray *)specifiers {
-    if (!_specifiers) {
-        NSMutableArray *s = [NSMutableArray new];
+    // _specifiers 直接访问会产生链接期硬符号，bundle dynamic_lookup 模式下改走 KVC
+    NSMutableArray *s = [self valueForKey:@"_specifiers"];
+    if (!s) {
+        s = [NSMutableArray new];
         PSSpecifier *g = [PSSpecifier preferenceSpecifierNamed:@"App 开关" target:self set:NULL get:NULL detail:NULL cell:PSGroupCell edit:NULL];
         [g setProperty:@"打开=常驻，关闭=不常驻。微信 / QQ 默认开" forKey:@"footerText"];
         [s addObject:g];
@@ -66,9 +68,9 @@ static NSArray *NIPEnumerateUserApps(void) {
                 [s addObject:sp];
             }
         }
-        _specifiers = s;
+        [self setValue:s forKey:@"_specifiers"];
     }
-    return _specifiers;
+    return [self valueForKey:@"_specifiers"];
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {

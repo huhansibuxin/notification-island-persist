@@ -6,9 +6,9 @@ NotificationIslandPersistPrefs_FILES = NIPRootListController.m NIPAppListControl
 NotificationIslandPersistPrefs_INSTALL_PATH = /Library/PreferenceBundles
 NotificationIslandPersistPrefs_FRAMEWORKS = UIKit
 NotificationIslandPersistPrefs_CFLAGS = -fobjc-arc
-# 不链接 Preferences（theos/sdks 16.5 SDK 的 tbd 搜索路径实测失灵）——PS 类在设置 App 进程
-# 运行时天然存在，-U 标记为动态查找，dyld 加载时自动解析
-NotificationIslandPersistPrefs_LDFLAGS = -Wl,-U,_OBJC_CLASS_$_PSListController -Wl,-U,_OBJC_METACLASS_$_PSListController -Wl,-U,_OBJC_CLASS_$_PSSpecifier -Wl,-U,_OBJC_METACLASS_$_PSSpecifier
+# 不链接 Preferences（theos/sdks 16.5 SDK 实测找不到该 framework tbd）——prefs bundle 只在
+# 设置 App 进程里运行，PS 类全部运行时可用，dynamic_lookup 让所有符号延迟到 dyld 加载时解析
+NotificationIslandPersistPrefs_LDFLAGS = -Wl,-undefined,dynamic_lookup
 
 include $(THEOS_MAKE_PATH)/bundle.mk
 

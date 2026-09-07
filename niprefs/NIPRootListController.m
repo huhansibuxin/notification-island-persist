@@ -9,8 +9,11 @@
 @implementation NIPRootListController
 
 - (NSArray *)specifiers {
-    if (!_specifiers) {
-        NSMutableArray *s = [NSMutableArray new];
+    // _specifiers 是 PSListController 的受保护 ivar——直接访问会产生链接期硬符号
+    // （_OBJC_IVAR_$_PSListController._specifiers），bundle 用 dynamic_lookup 时改走 KVC 零链接依赖
+    NSMutableArray *s = [self valueForKey:@"_specifiers"];
+    if (!s) {
+        s = [NSMutableArray new];
 
         PSSpecifier *g1 = [PSSpecifier preferenceSpecifierNamed:@"功能" target:self set:NULL get:NULL detail:NULL cell:PSGroupCell edit:NULL];
         [g1 setProperty:@"总开关关闭后所有药丸立即下屏，打开后新通知恢复上岛" forKey:@"footerText"];
@@ -37,9 +40,9 @@
             set:NULL get:NULL detail:[NIPAppListController class] cell:PSLinkCell edit:NULL];
         [s addObject:apps];
 
-        _specifiers = s;
+        [self setValue:s forKey:@"_specifiers"];
     }
-    return _specifiers;
+    return [self valueForKey:@"_specifiers"];
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
