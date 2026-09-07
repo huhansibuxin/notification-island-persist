@@ -1123,19 +1123,9 @@ static void WIInvalidatePill(NSString *bid) {
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) return;
     CGSize s = size;
-    // v1.2.71：副岛假展开实锤"转场参数尺寸不可信"——框架最后报 37x37，但卡片视觉停在
-    // 大窗（老板截图 IMG_5881：全宽黑卡里只有小图标+计数）。同步现取 containerView 在
-    // 窗口的实际 frame 作对照（转场回调是同步时刻，读到的是当下真实值，无轮询无定时器）
-    CGSize realSize = CGSizeZero;
-    UIView *cv = containerView;
-    if ([cv isKindOfClass:[UIView class]]) {
-        CGRect rf = [cv convertRect:cv.bounds toView:nil];
-        realSize = rf.size;
-    }
     // v1.2.59 诊断：双岛展开乱排查——转场尺寸序列 + 归因 bid（对照 LEAD-EXP 判断内容/尺寸错位）
-    if (WIPrefLogging) WILog(@"TRANSITION bid=%@ size=%.0fx%.0f live=%lld leadOrigin=%.1f,%.1f real=%.0fx%.0f",
-                             bid, s.width, s.height, WILiveMode(self), v.frame.origin.x, v.frame.origin.y,
-                             realSize.width, realSize.height);
+    if (WIPrefLogging) WILog(@"TRANSITION bid=%@ size=%.0fx%.0f live=%lld leadOrigin=%.1f,%.1f",
+                             bid, s.width, s.height, WILiveMode(self), v.frame.origin.x, v.frame.origin.y);
     // v1.2.55：主线程同步执行（异步落地=框架布局后再改 → 连锁转场=慢滑根因）
     // v1.2.58：整体预钉（老板定版）：无动画直写，动画交给系统转场。同步写入 model 值
     // 不变（v1.2.55 链式转场根因不回归）
@@ -1148,44 +1138,34 @@ static void WIInvalidatePill(NSString *bid) {
         // 改为尺寸驱动：只有 mode==3 且尺寸真的是大卡才按大窗摆。大窗实测 407x112，
         // 小岛/药丸/被压态最高仅 39（133x39、170x39、159x37、37x37），门槛取 100x60 余量充足
         BOOL bigCard = (s.width >= 100.0 && s.height >= 60.0);
-        // v1.2.71：参数或实际任一是大卡就按大卡摆（尺寸用大卡值 es）；两个都是小尺寸才回药丸。
-        // 这样"参数 37x37 但卡片实际是大窗"的副岛假展开会按真实大窗摆内容（消息/发件人/时间恢复），
-        // 而真收回时（参数实际都小）照旧 snapToPill
-        BOOL realBig = (realSize.width >= 100.0 && realSize.height >= 60.0);
-        CGSize es = realBig ? realSize : s;
-        if (WILiveMode(self) == 3 && (bigCard || realBig)) {
+        if (WILiveMode(self) == 3 && bigCard) {
             CGRect f = v.frame;
-            f.size = es;
+            f.size = s;
             // v1.2.67（老板定版"直接让容器原点不要变"）：展开时把容器原点一并钉死左上角。
             // 药丸态容器是 32x32，双岛场景框架按更高的卡片布局会把它往下放（origin.y>0），
             // 只改 size 不改 origin → 偏移残留 → 我们锚顶的内容整包下沉（单岛不漂双岛漂）。
             // 这里只是给容器 frame 赋个值，没有子类、没有 layoutSubviews、没有兜底补偿
             f.origin = CGPointZero;
             v.frame = f;
-            if (WIPrefLogging && (es.height > 0)) WILog(@"LEAD-ORIGIN bid=%@ pinned origin=%.1f,%.1f size=%.0fx%.0f",
-                                                       bid, f.origin.x, f.origin.y, es.width, es.height);
+            if (WIPrefLogging && (s.height > 0)) WILog(@"LEAD-ORIGIN bid=%@ pinned origin=%.1f,%.1f size=%.0fx%.0f",
+                                                       bid, f.origin.x, f.origin.y, s.width, s.height);
             if (msgLb) {
                 // v1.2.56：消息下移让位发送人行（y 28→56），最多两排不变
                 // v1.2.57：x 12→18 与图标对齐（老板实机截图定版：消息太靠左不好看）
-                // v1.2.71：假展开会在 37x37 帧被 WISnapToPill 藏掉 label，再次进大窗分支
-                // 必须恢复显示（原 unhide 只在 setLayoutMode exp 分支，mode 恒 3 不再触发）
-                if (msgLb.hidden) msgLb.hidden = NO;
-                msgLb.frame = CGRectMake(18, 56, es.width - 30, MAX(18, es.height - 62));
+                msgLb.frame = CGRectMake(18, 56, s.width - 30, MAX(18, s.height - 62));
                 NSString *t = WILastMsg[bid] ?: @"";
                 if (![msgLb.text isEqualToString:t]) msgLb.text = t;
             }
             UILabel *senderLb = (UILabel *)[v viewWithTag:105];
             if (senderLb) {
-                if (senderLb.hidden) senderLb.hidden = NO;
-                senderLb.frame = CGRectMake(18, 38, es.width - 30, 16);
+                senderLb.frame = CGRectMake(18, 38, s.width - 30, 16);
                 NSString *sn = WILastSender[bid] ?: @"";
                 if (![senderLb.text isEqualToString:sn]) senderLb.text = sn;
             }
             // v1.2.54：时间 label 钉右上角（按真实卡宽）+ 刷新内容；v1.2.55 左移 20pt（老板定版）
             UILabel *timeLb = (UILabel *)[v viewWithTag:104];
             if (timeLb) {
-                if (timeLb.hidden) timeLb.hidden = NO;
-                timeLb.frame = CGRectMake(es.width - 126, 10, 94, 16);
+                timeLb.frame = CGRectMake(s.width - 126, 10, 94, 16);
                 NSString *ts = WITimeString(WILastMsgTime[bid]);
                 if (![timeLb.text isEqualToString:ts]) timeLb.text = ts;
             }
@@ -1197,7 +1177,7 @@ static void WIInvalidatePill(NSString *bid) {
             if (tlb) {
                 UILabel *senderLb = (UILabel *)[v viewWithTag:105];
                 UILabel *timeLb = (UILabel *)[v viewWithTag:104];
-                CGRect sf = senderLb ? senderLb.frame : CGRectMake(18, 38, es.width - 30, 16);
+                CGRect sf = senderLb ? senderLb.frame : CGRectMake(18, 38, s.width - 30, 16);
                 if (senderLb && tlb.font != senderLb.font) tlb.font = senderLb.font;   // 和发送人一样大
                 // v1.2.63：颜色/透明度跟时间 label 现取（时间=白字0.72透明显灰，计数原来
                 // 纯白显白，老板实锤必须统一）
@@ -1205,7 +1185,7 @@ static void WIInvalidatePill(NSString *bid) {
                 CGRect tf = tlb.frame;
                 tf.size = CGSizeMake(20, 32);
                 tf.origin.y = sf.origin.y + (sf.size.height - tf.size.height) / 2.0;   // 跟发送人行走
-                tf.origin.x = (timeLb ? CGRectGetMaxX(timeLb.frame) : es.width - 32) - tf.size.width;  // 右缘跟时间对齐
+                tf.origin.x = (timeLb ? CGRectGetMaxX(timeLb.frame) : s.width - 32) - tf.size.width;  // 右缘跟时间对齐
                 tlb.frame = tf;
                 if (WIPrefLogging) WILog(@"CNT-MOVE bid=%@ superview=%s frame=%@",
                                          bid, object_getClassName(tlb.superview),
@@ -1555,7 +1535,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.71 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.72 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
