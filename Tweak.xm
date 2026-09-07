@@ -482,6 +482,7 @@ static void WIFetchIconAsync(NSString *bid) {
 
 // ---------- 药丸视图（图标 + 计数；点击由框架 handleElementViewEvent 承接，勿加手势） ----------
 static char kWILeadingKey;  // 元素 -> leading 容器（v1.2.50 单实例复用）
+static char kWIForeignKey;  // v1.2.59 外来 provider 探测去重键（框架自行实例化、无我们 bid 标记的实例只打一条日志）
 static char kWITrailingKey; // 元素 -> trailing（计数）视图（v1.2.50 单实例复用，hidden+零宽表达无计数）
 // v1.2.51：bid -> leading 容器（与 WIPillViews 同构的登记表）——mode 切换时 setLayoutMode
 // hook 事件驱动刷内容/复位 frame 用（v1.2.50 的 getter 惰性重建实锤失同步：框架收起时
@@ -844,7 +845,11 @@ static void WIInvalidatePill(NSString *bid) {
     // 与每帧读这些字典的视图 getter（主线程）相撞 → 偶发安全模式（v1.2.19 同类裸读写实锤过）。
     // 修复：associated object 读（线程安全）拿 bid 后，全部状态操作收口主线程。
     NSString *bid = WIBidOf(self);
-    if (!bid) return;
+    if (!bid) {
+        // v1.2.59：setLayoutMode 频率低（mode 变化才来），外来实例直接打
+        WILog(@"FOREIGN-PROVIDER setLayoutMode mode=%lld self=%p", mode, self);
+        return;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             // v1.2.39：mode 变化去重打点（确认副岛真实 mode 值）+ 事件驱动刷视图
@@ -856,58 +861,70 @@ static void WIInvalidatePill(NSString *bid) {
             NSNumber *old = WILastMode[bid];
             WILastMode[bid] = @(mode);
             if (!old || [old longLongValue] != mode) {
-                // v1.2.51：trailing 关联缓存不再清（旧架构的"换实例重建"正是幽灵计数的来源
-                //——旧 label 被框架缓存继续显示。trailing 已单实例化，靠 getter 内状态切换表达）
-                WIUpdatePillForMode(bid, mode);
-                // v1.2.51 事件驱动视图同步（IMG_5862/5863 实锤：框架收起/展开不保证再调
-                // 视图 getter，容器状态必须在这里主动刷）：
-                //  - 进大窗(3)：消息 label 放开+填最新内容；minimalView 药丸视图藏起
-                //    （大窗卡片若同时拼装 minimalView 就是双图标的第二个来源，藏掉无害）
-                //  - 退大窗：leading 容器 frame 复位 32x32（残留全宽=药丸图标跑到最左边
-                //    看不见的根因）+ 消息 label 藏回；minimalView 药丸视图恢复
+                // v1.2.59 模式门禁（双岛长按乱根因修复）：只有"进大窗(3)"和"从大窗退出"才动
+                // 视图；mode 0/1/-1 且此前不在大窗 = 框架正常调度/压制（双岛时另一方被压是常态），
+                // 一律不碰。旧版对所有非 3 模式跑 else 分支：双岛时一方展开、另一方被压(mode=0)，
+                // 我们对被压岛强行 unhide pill + snap 改 frame → 框架重新调度 → 两岛每 1-2s 交替
+                // 展开/压制（16:53 日志 qy3→xin3→qy3 实锤），长按卡片跟着翻 = 老板实锤"双岛长按
+                // 展开乱"（v1.2.8"被压不动"定档扩展到视图同步层）
+                BOOL wasExp = (old && [old longLongValue] == 3);
+                BOOL exp = (mode == 3);
+                if (mode == 1 || mode == 2) WIUpdatePillForMode(bid, mode);
                 UIView *lead = WILeadViews[bid];
                 UIView *pill = WIPillViews[bid];
-                BOOL exp = (mode == 3);
-                if (pill && pill.hidden != exp) pill.hidden = exp;
-                if (lead) {
-                    UILabel *msgLb = (UILabel *)[lead viewWithTag:103];
-                    UIImageView *iv = (UIImageView *)[lead viewWithTag:101];
-                    UIView *dot = [lead viewWithTag:102];
-                    // v1.2.58：内容切换预钉（老板定版）：无动画直写，动画交给系统转场
-                    [UIView performWithoutAnimation:^{
-                    if (exp) {
-                        // v1.2.55 老板定版：大窗图标再往右一点（12→18）
-                        if (iv) iv.frame = CGRectMake(18, 8, 24, 24);
-                        if (dot) dot.frame = CGRectMake(25, 15, 10, 10);
-                        if (msgLb) {
-                            NSString *t = WILastMsg[bid] ?: @"";
-                            if (![msgLb.text isEqualToString:t]) msgLb.text = t;
-                            if (msgLb.hidden) msgLb.hidden = NO;
-                        }
-                        // v1.2.56：发送人点亮（图标和消息之间）
-                        UILabel *senderLb = (UILabel *)[lead viewWithTag:105];
-                        if (senderLb) {
-                            NSString *sn = WILastSender[bid] ?: @"";
-                            if (![senderLb.text isEqualToString:sn]) senderLb.text = sn;
-                            if (senderLb.hidden) senderLb.hidden = NO;
-                        }
-                        // v1.2.54：右上角时间点亮（内容=当前消息时间）
-                        UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
-                        if (timeLb) {
-                            NSString *ts = WITimeString(WILastMsgTime[bid]);
-                            if (![timeLb.text isEqualToString:ts]) timeLb.text = ts;
-                            if (timeLb.hidden) timeLb.hidden = NO;
-                        }
-                    } else {
-                        if (iv) iv.frame = CGRectMake(4, 4, 24, 24);
-                        if (dot) dot.frame = CGRectMake(11, 11, 10, 10);
-                        UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
-                        if (timeLb && !timeLb.hidden) timeLb.hidden = YES;
-                        WISnapToPill(lead, objc_getAssociatedObject(self, &kWITrailingKey));   // 瞬时归位+计数防跳
+                if (exp) {
+                    // 进大窗：填最新内容 + minimalView 药丸视图藏起（防双图标第二来源）
+                    if (pill) pill.hidden = YES;
+                    if (lead) {
+                        UIImageView *iv = (UIImageView *)[lead viewWithTag:101];
+                        UIView *dot = [lead viewWithTag:102];
+                        [UIView performWithoutAnimation:^{   // v1.2.58 预钉定版：无动画直写
+                            if (iv) iv.frame = CGRectMake(18, 8, 24, 24);
+                            if (dot) dot.frame = CGRectMake(25, 15, 10, 10);
+                            UILabel *senderLb = (UILabel *)[lead viewWithTag:105];
+                            if (senderLb) {
+                                NSString *sn = WILastSender[bid] ?: @"";
+                                if (![senderLb.text isEqualToString:sn]) senderLb.text = sn;
+                                senderLb.hidden = NO;
+                            }
+                            UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
+                            if (timeLb) {
+                                timeLb.text = WITimeString(WILastMsgTime[bid]);
+                                timeLb.hidden = NO;
+                            }
+                            UILabel *msgLb = (UILabel *)[lead viewWithTag:103];
+                            if (msgLb) {
+                                NSString *t = WILastMsg[bid] ?: @"";
+                                if (![msgLb.text isEqualToString:t]) msgLb.text = t;
+                                msgLb.hidden = NO;
+                            }
+                        }];
+                        // v1.2.59 诊断：内容源在位性（msgLen=0 即空卡实锤 storage/显示分层）
+                        if (WIPrefLogging) WILog(@"LEAD-EXP bid=%@ msgLen=%ld sender=%@ icon=%d",
+                                                 bid, (long)[WILastMsg[bid] length],
+                                                 WILastSender[bid] ?: @"-", iv.image != nil);
                     }
-                    }];   // v1.2.58 performWithoutAnimation 收口
-                    if (WIPrefLogging) WILog(@"LEAD-SYNC bid=%@ mode=%lld", bid, mode);
+                } else if (wasExp) {
+                    // 从大窗退出（3→1/2/0）：容器复位 + label 藏回 + 药丸视图恢复
+                    if (pill) pill.hidden = NO;
+                    if (lead) {
+                        UIImageView *iv = (UIImageView *)[lead viewWithTag:101];
+                        UIView *dot = [lead viewWithTag:102];
+                        [UIView performWithoutAnimation:^{   // v1.2.58 预钉定版：无动画直写
+                            if (iv) iv.frame = CGRectMake(4, 4, 24, 24);
+                            if (dot) dot.frame = CGRectMake(11, 11, 10, 10);
+                            UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
+                            if (timeLb) timeLb.hidden = YES;
+                            UILabel *senderLb = (UILabel *)[lead viewWithTag:105];
+                            if (senderLb) senderLb.hidden = YES;
+                            UILabel *msgLb = (UILabel *)[lead viewWithTag:103];
+                            if (msgLb) msgLb.hidden = YES;
+                            WISnapToPill(lead, objc_getAssociatedObject(self, &kWITrailingKey));   // 瞬时归位+计数防跳
+                        }];
+                        if (WIPrefLogging) WILog(@"LEAD-EXIT bid=%@ mode=%lld", bid, mode);
+                    }
                 }
+                // 其余（mode 0/1/-1 且此前不在大窗）：一律不动——框架调度，勿扰
             }
             if (mode == 2 && reason == 1) {
                 WILog(@"NATIVE-EL pill UP bid=%@", bid);
@@ -931,7 +948,14 @@ static void WIInvalidatePill(NSString *bid) {
 // 注意：本 getter 每帧布局都会被调（日志实测每秒几十次），里面严禁做日志/IO/系统调用
 - (id)minimalView {
     NSString *bid = WIBidOf(self);
-    if (!bid) return %orig;
+    if (!bid) {
+        // v1.2.59 同 leadingView：外来实例探测
+        if (!objc_getAssociatedObject(self, &kWIForeignKey)) {
+            objc_setAssociatedObject(self, &kWIForeignKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            WILog(@"FOREIGN-PROVIDER minimalView self=%p class=%@", self, NSStringFromClass([self class]));
+        }
+        return %orig;
+    }
 
     UIView *v = WIPillViews[bid];
     if (!v) {
@@ -947,7 +971,15 @@ static void WIInvalidatePill(NSString *bid) {
 // 必然失步。mode 同步全部由 setLayoutMode hook 事件驱动承担（见上）
 - (id)leadingView {
     NSString *bid = WIBidOf(self);
-    if (!bid) return %orig;
+    if (!bid) {
+        // v1.2.59 双岛空白卡排查：框架若自行实例化 provider（非我们 registerElement 创建），
+        // 这里 bid 为空 → %orig = 原生内容/空 = 卡片空白。每实例只打一条
+        if (!objc_getAssociatedObject(self, &kWIForeignKey)) {
+            objc_setAssociatedObject(self, &kWIForeignKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            WILog(@"FOREIGN-PROVIDER leadingView self=%p class=%@", self, NSStringFromClass([self class]));
+        }
+        return %orig;
+    }
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) {
         v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 32, 32)];
@@ -955,6 +987,7 @@ static void WIInvalidatePill(NSString *bid) {
         v.clipsToBounds = YES;
         objc_setAssociatedObject(self, &kWILeadingKey, v, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         WIInstallLeadingContent(v, bid);
+        WILog(@"LEAD-CREATE bid=%@ self=%p", bid, self);   // v1.2.59 实例身份追踪
     }
     if (WILeadViews[bid] != v) WILeadViews[bid] = v;
     return v;
@@ -1044,6 +1077,9 @@ static void WIInvalidatePill(NSString *bid) {
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) return;
     CGSize s = size;
+    // v1.2.59 诊断：双岛展开乱排查——转场尺寸序列 + 归因 bid（对照 LEAD-EXP 判断内容/尺寸错位）
+    if (WIPrefLogging) WILog(@"TRANSITION bid=%@ size=%.0fx%.0f live=%lld",
+                             bid, s.width, s.height, WILiveMode(self));
     // v1.2.55：主线程同步执行（异步落地=框架布局后再改 → 连锁转场=慢滑根因）
     // v1.2.58：整体预钉（老板定版）：无动画直写，动画交给系统转场。同步写入 model 值
     // 不变（v1.2.55 链式转场根因不回归）
@@ -1410,7 +1446,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.58 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.59 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
