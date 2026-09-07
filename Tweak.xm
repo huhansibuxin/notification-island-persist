@@ -518,11 +518,26 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
     msgLb.hidden = YES;
     msgLb.tag = 103;
     [container addSubview:msgLb];
+
+    // v1.2.54：右上角时间 label（大窗专用，药丸态隐藏；frame 由转场回调按真实卡宽钉右上）
+    UILabel *timeLb = [[UILabel alloc] initWithFrame:CGRectMake(254, 10, 94, 16)];
+    timeLb.textColor = [UIColor whiteColor];
+    timeLb.alpha = 0.72;
+    timeLb.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    timeLb.textAlignment = NSTextAlignmentRight;
+    timeLb.text = @"";
+    timeLb.hidden = YES;
+    timeLb.tag = 104;
+    [container addSubview:timeLb];
 }
 
 // v1.2.53：收起瞬时归位——老板定版不要"从大窗宽度慢慢缩回药丸"的渐缩过程。
-// 容器 frame 变化包进 performWithoutAnimation（防转场事务的隐式动画拖着走），
-// 再沿父视图链 removeAllAnimations 把框架胶囊自身的收缩动画直接掐掉，秒变小药丸
+// v1.2.54 日志实锤：框架收缩靠连续转场驱动（209→200→…→37 递减），且胶囊动画在
+// 转场开始后才挂上，同步 removeAllAnimations 跑在它前面被后补 → 加延迟两轮补杀
+//（40ms 掐头/350ms 掐尾），框架动画一挂就被拆，视觉上直接秒变小药丸
+static void WIKillChainAnimations(UIView *v) {
+    for (UIView *u = v; u; u = u.superview) [u.layer removeAllAnimations];
+}
 static void WISnapToPill(UIView *v) {
     [UIView performWithoutAnimation:^{
         CGRect f = v.frame;
@@ -530,8 +545,22 @@ static void WISnapToPill(UIView *v) {
         v.frame = f;
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
         if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
-        for (UIView *u = v; u; u = u.superview) [u.layer removeAllAnimations];
     }];
+    WIKillChainAnimations(v);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{ if (v.window) WIKillChainAnimations(v); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{ if (v.window) WIKillChainAnimations(v); });
+}
+
+// v1.2.54：大窗右上角时间（老板定版：右侧不放计数，放当前消息时间）。
+//HH:mm 静态 formatter（线程无虞：只在大窗事件同步/转场回调主线程用）
+static NSString *WITimeString(NSDate *t) {
+    if (!t) return @"";
+    static NSDateFormatter *fmt = nil;
+    static dispatch_once_t onceT;
+    dispatch_once(&onceT, ^{ fmt = [[NSDateFormatter alloc] init]; fmt.dateFormat = @"HH:mm"; });
+    return [fmt stringFromDate:t];
 }
 
 // trailing：未读计数（等宽数字，紧凑自适应）
@@ -829,9 +858,18 @@ static void WIInvalidatePill(NSString *bid) {
                             if (![msgLb.text isEqualToString:t]) msgLb.text = t;
                             if (msgLb.hidden) msgLb.hidden = NO;
                         }
+                        // v1.2.54：右上角时间点亮（内容=当前消息时间）
+                        UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
+                        if (timeLb) {
+                            NSString *ts = WITimeString(WILastMsgTime[bid]);
+                            if (![timeLb.text isEqualToString:ts]) timeLb.text = ts;
+                            if (timeLb.hidden) timeLb.hidden = NO;
+                        }
                     } else {
                         if (iv) iv.frame = CGRectMake(4, 4, 24, 24);
                         if (dot) dot.frame = CGRectMake(11, 11, 10, 10);
+                        UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
+                        if (timeLb && !timeLb.hidden) timeLb.hidden = YES;
                         WISnapToPill(lead);   // v1.2.53：瞬时归位，不渐缩
                     }
                     if (WIPrefLogging) WILog(@"LEAD-SYNC bid=%@ mode=%lld", bid, mode);
@@ -984,6 +1022,13 @@ static void WIInvalidatePill(NSString *bid) {
                 msgLb.frame = CGRectMake(12, 28, s.width - 24, MAX(18, s.height - 34));
                 NSString *t = WILastMsg[bid] ?: @"";
                 if (![msgLb.text isEqualToString:t]) msgLb.text = t;
+            }
+            // v1.2.54：时间 label 钉右上角（按真实卡宽）+ 刷新内容
+            UILabel *timeLb = (UILabel *)[v viewWithTag:104];
+            if (timeLb) {
+                timeLb.frame = CGRectMake(s.width - 106, 10, 94, 16);
+                NSString *ts = WITimeString(WILastMsgTime[bid]);
+                if (![timeLb.text isEqualToString:ts]) timeLb.text = ts;
             }
         } else {
             WISnapToPill(v);   // v1.2.53：收起方向瞬时归位，不渐缩
@@ -1316,7 +1361,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.53 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.54 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
