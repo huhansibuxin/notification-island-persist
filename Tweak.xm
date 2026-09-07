@@ -542,19 +542,6 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
     senderLb.hidden = YES;
     senderLb.tag = 105;
     [container addSubview:senderLb];
-
-    // v1.2.60：大窗计数 label（老板定版：原生 trailing 计数落在灵动岛药丸位置、被摄像头
-    // 挡住看不见 → 改在信息卡内自绘）。位置：与发送人同一行(y=38)，右边缘与时间竖对齐。
-    // frame 由 WILayoutLeading 按真实卡宽摆放
-    UILabel *cntLb = [[UILabel alloc] initWithFrame:CGRectMake(230, 38, 94, 16)];
-    cntLb.textColor = [UIColor whiteColor];
-    cntLb.alpha = 0.92;
-    cntLb.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightBold];
-    cntLb.textAlignment = NSTextAlignmentRight;
-    cntLb.text = @"";
-    cntLb.hidden = YES;
-    cntLb.tag = 106;
-    [container addSubview:cntLb];
 }
 
 // v1.2.54：大窗右上角时间（老板定版：右侧不放计数，放当前消息时间）。
@@ -574,79 +561,24 @@ static NSString *WITimeString(NSDate *t) {
 // v1.2.58：老板定版（二次纠正）——不自己加动画。全部预钉：无动画直写 model 值
 //（与计数 v1.2.56 预钉同方案），视觉动画完全交给框架胶囊转场自带的那套（系统动画
 // 本来就快且正确）。自加短动画与系统转场叠加反而多余
-// v1.2.60：几何布局改由"框架给的真实内容尺寸"驱动，废除 layoutMode 驱动。
-// 双岛实锤（TRANSITION 日志 + 老板截图"半个图标"）：副岛 layoutMode=3 但框架只给
-// 37x37（仍是药丸尺寸，日志 `size=37x37 live=3`）——按大窗布局即：图标 x=18 + 24pt 宽
-// 在 37 宽容器里被裁掉一半；消息/发送人 y=38/56 全在 37 高容器的可视区外 = 空白卡。
-// 判据：宽度阈值（真展开卡 407x112，药丸态 26~170x37~39）
-static BOOL WIIsBigLayout(CGSize s) { return s.width >= 100.0; }
-
-// 统一布局器：大尺寸=信息卡（图标右移+发送人+时间+消息），小尺寸=药丸态（图标归位+内容全藏）
-// 全部 performWithoutAnimation 预钉（v1.2.58 老板定版：不自加动画，交给系统转场）
-static void WILayoutLeading(UIView *v, CGSize sz, NSString *bid, UILabel *tlb) {
+static void WISnapToPill(UIView *v, UILabel *tlb) {
     [UIView performWithoutAnimation:^{
-        UIImageView *iv = (UIImageView *)[v viewWithTag:101];
-        UIView *dot = [v viewWithTag:102];
-        UILabel *msgLb = (UILabel *)[v viewWithTag:103];
-        UILabel *timeLb = (UILabel *)[v viewWithTag:104];
-        UILabel *senderLb = (UILabel *)[v viewWithTag:105];
-        UILabel *cntLb = (UILabel *)[v viewWithTag:106];
         CGRect f = v.frame;
-        if (WIIsBigLayout(sz)) {
-            f.size = sz;
-            v.frame = f;
-            if (iv) iv.frame = CGRectMake(18, 8, 24, 24);
-            if (dot) dot.frame = CGRectMake(25, 15, 10, 10);
-            if (senderLb) {   // v1.2.56：发送人夹在图标和消息中间；v1.2.60 右侧让位计数
-                senderLb.frame = CGRectMake(18, 38, MAX(60, sz.width - 150), 16);
-                NSString *sn = WILastSender[bid] ?: @"";
-                if (![senderLb.text isEqualToString:sn]) senderLb.text = sn;
-                senderLb.hidden = NO;
-            }
-            if (cntLb) {      // v1.2.60：与发送人同行、右边缘与时间竖对齐
-                // 门控同"显示消息数量"开关（关了就不画，与药丸/药丸态计数口径一致，
-                // 杜绝同一屏出现两个计数或开关失效）
-                if (cntLb.hidden != !WIPrefShowCount) cntLb.hidden = !WIPrefShowCount;
-                if (WIPrefShowCount) {
-                    cntLb.frame = CGRectMake(sz.width - 126, 38, 94, 16);
-                    NSString *c = [NSString stringWithFormat:@"%ld",
-                                   (long)MAX(1, (long)[WICounts[bid] integerValue])];
-                    if (![cntLb.text isEqualToString:c]) cntLb.text = c;
-                }
-            }
-            if (timeLb) {     // v1.2.54：右上角时间；v1.2.55 左移 20pt
-                timeLb.frame = CGRectMake(sz.width - 126, 10, 94, 16);
-                NSString *ts = WITimeString(WILastMsgTime[bid]);
-                if (![timeLb.text isEqualToString:ts]) timeLb.text = ts;
-                timeLb.hidden = NO;
-            }
-            if (msgLb) {      // v1.2.56 下移让位发送人；v1.2.57 x 与图标对齐
-                msgLb.frame = CGRectMake(18, 56, sz.width - 30, MAX(18, sz.height - 62));
-                NSString *t = WILastMsg[bid] ?: @"";
-                if (![msgLb.text isEqualToString:t]) msgLb.text = t;
-                msgLb.hidden = NO;
-            }
-        } else {
-            f.size = CGSizeMake(32, 32);
-            v.frame = f;
-            if (iv) iv.frame = CGRectMake(4, 4, 24, 24);
-            if (dot) dot.frame = CGRectMake(11, 11, 10, 10);
-            if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
-            if (timeLb && !timeLb.hidden) timeLb.hidden = YES;
-            if (senderLb && !senderLb.hidden) senderLb.hidden = YES;
-            if (cntLb && !cntLb.hidden) cntLb.hidden = YES;
-            if (tlb) {        // v1.2.56：trailing 计数一并无动画钉回药丸尾段，防收起跳变
-                CGRect tf = tlb.frame;
-                tf.origin.x = 32; tf.origin.y = 0;
-                tf.size.width = 20; tf.size.height = 32;
-                tlb.frame = tf;
-            }
+        f.size = CGSizeMake(32, 32);
+        v.frame = f;
+        UILabel *msgLb = (UILabel *)[v viewWithTag:103];
+        if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
+        UILabel *timeLb = (UILabel *)[v viewWithTag:104];
+        if (timeLb && !timeLb.hidden) timeLb.hidden = YES;
+        UILabel *senderLb = (UILabel *)[v viewWithTag:105];
+        if (senderLb && !senderLb.hidden) senderLb.hidden = YES;
+        if (tlb) {
+            CGRect tf = tlb.frame;
+            tf.origin.x = 32; tf.origin.y = 0;
+            tf.size.width = 20; tf.size.height = 32;
+            tlb.frame = tf;
         }
     }];
-}
-
-static void WISnapToPill(UIView *v, UILabel *tlb) {
-    WILayoutLeading(v, CGSizeMake(32, 32), nil, tlb);
 }
 
 // trailing：未读计数（等宽数字，紧凑自适应）
@@ -941,30 +873,30 @@ static void WIInvalidatePill(NSString *bid) {
                 UIView *lead = WILeadViews[bid];
                 UIView *pill = WIPillViews[bid];
                 if (exp) {
-                    // v1.2.60：进大窗只预填文本内容，几何（frame/图标位置/显隐）全部交给
-                    // 转场回调按真实尺寸摆（WILayoutLeading）——双岛副岛 mode=3 但框架只给
-                    // 37x37，这里若按大窗挪图标会被裁成半个（老板截图实锤）；药丸视图的
-                    // 隐藏也交给尺寸判定（假展开时保留=计数照常显示）
+                    // 进大窗：填最新内容 + minimalView 药丸视图藏起（防双图标第二来源）
+                    if (pill) pill.hidden = YES;
                     if (lead) {
                         UIImageView *iv = (UIImageView *)[lead viewWithTag:101];
+                        UIView *dot = [lead viewWithTag:102];
                         [UIView performWithoutAnimation:^{   // v1.2.58 预钉定版：无动画直写
+                            if (iv) iv.frame = CGRectMake(18, 8, 24, 24);
+                            if (dot) dot.frame = CGRectMake(25, 15, 10, 10);
                             UILabel *senderLb = (UILabel *)[lead viewWithTag:105];
                             if (senderLb) {
                                 NSString *sn = WILastSender[bid] ?: @"";
                                 if (![senderLb.text isEqualToString:sn]) senderLb.text = sn;
+                                senderLb.hidden = NO;
                             }
                             UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
-                            if (timeLb) timeLb.text = WITimeString(WILastMsgTime[bid]);
+                            if (timeLb) {
+                                timeLb.text = WITimeString(WILastMsgTime[bid]);
+                                timeLb.hidden = NO;
+                            }
                             UILabel *msgLb = (UILabel *)[lead viewWithTag:103];
                             if (msgLb) {
                                 NSString *t = WILastMsg[bid] ?: @"";
                                 if (![msgLb.text isEqualToString:t]) msgLb.text = t;
-                            }
-                            UILabel *cntLb = (UILabel *)[lead viewWithTag:106];
-                            if (cntLb) {
-                                NSString *c = [NSString stringWithFormat:@"%ld",
-                                               (long)MAX(1, (long)[WICounts[bid] integerValue])];
-                                if (![cntLb.text isEqualToString:c]) cntLb.text = c;
+                                msgLb.hidden = NO;
                             }
                         }];
                         // v1.2.59 诊断：内容源在位性（msgLen=0 即空卡实锤 storage/显示分层）
@@ -973,11 +905,22 @@ static void WIInvalidatePill(NSString *bid) {
                                                  WILastSender[bid] ?: @"-", iv.image != nil);
                     }
                 } else if (wasExp) {
-                    // 从大窗退出（3→1/2/0）：统一走药丸态布局（容器 32x32、图标归位、
-                    // 信息卡内容全藏含计数、trailing 计数防跳）+ 药丸视图恢复
+                    // 从大窗退出（3→1/2/0）：容器复位 + label 藏回 + 药丸视图恢复
                     if (pill) pill.hidden = NO;
                     if (lead) {
-                        WISnapToPill(lead, objc_getAssociatedObject(self, &kWITrailingKey));
+                        UIImageView *iv = (UIImageView *)[lead viewWithTag:101];
+                        UIView *dot = [lead viewWithTag:102];
+                        [UIView performWithoutAnimation:^{   // v1.2.58 预钉定版：无动画直写
+                            if (iv) iv.frame = CGRectMake(4, 4, 24, 24);
+                            if (dot) dot.frame = CGRectMake(11, 11, 10, 10);
+                            UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
+                            if (timeLb) timeLb.hidden = YES;
+                            UILabel *senderLb = (UILabel *)[lead viewWithTag:105];
+                            if (senderLb) senderLb.hidden = YES;
+                            UILabel *msgLb = (UILabel *)[lead viewWithTag:103];
+                            if (msgLb) msgLb.hidden = YES;
+                            WISnapToPill(lead, objc_getAssociatedObject(self, &kWITrailingKey));   // 瞬时归位+计数防跳
+                        }];
                         if (WIPrefLogging) WILog(@"LEAD-EXIT bid=%@ mode=%lld", bid, mode);
                     }
                 }
@@ -1062,10 +1005,8 @@ static void WIInvalidatePill(NSString *bid) {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
     long long liveMode = WILiveMode(self);
-    // v1.2.60：大窗(3)不再显示原生 trailing 计数——它落点在灵动岛药丸位置被摄像头挡住
-    //（老板实锤"计数器本身就有，只是位置错了"）。计数改由信息卡内自绘 label 承载
-    //（同源于 WICounts，与发送人同行、与时间竖对齐），避免同一屏出现两个数字
-    BOOL showCnt = (WIPrefShowCount && liveMode == 2);
+    // v1.2.51：大窗(3)也显示计数（老板定版布局：大窗右上角放计数，时间显示已下线）
+    BOOL showCnt = (WIPrefShowCount && (liveMode == 2 || liveMode == 3));
     UILabel *lb = objc_getAssociatedObject(self, &kWITrailingKey);
     if (!lb) {
         lb = (UILabel *)WIBuildCountView(bid);
@@ -1143,13 +1084,36 @@ static void WIInvalidatePill(NSString *bid) {
     // v1.2.58：整体预钉（老板定版）：无动画直写，动画交给系统转场。同步写入 model 值
     // 不变（v1.2.55 链式转场根因不回归）
     void (^work)(void) = ^{
-        // v1.2.60：一切按真实尺寸判定。双岛副岛 mode=3 但只拿到 37x37 → 走药丸态布局，
-        // 图标归位(4,4)完整显示、内容全藏（不再是"半个图标 + 空白卡"）；
-        // minimalView 药丸视图也只在真展开时才藏（副岛假展开时保留=计数照常显示）
-        BOOL big = WIIsBigLayout(s);
-        UIView *pill = WIPillViews[bid];
-        if (pill && pill.hidden != big) pill.hidden = big;
-        WILayoutLeading(v, s, bid, objc_getAssociatedObject(self, &kWITrailingKey));
+        [UIView performWithoutAnimation:^{
+        UILabel *msgLb = (UILabel *)[v viewWithTag:103];
+        if (WILiveMode(self) == 3) {
+            CGRect f = v.frame;
+            f.size = s;
+            v.frame = f;
+            if (msgLb) {
+                // v1.2.56：消息下移让位发送人行（y 28→56），最多两排不变
+                // v1.2.57：x 12→18 与图标对齐（老板实机截图定版：消息太靠左不好看）
+                msgLb.frame = CGRectMake(18, 56, s.width - 30, MAX(18, s.height - 62));
+                NSString *t = WILastMsg[bid] ?: @"";
+                if (![msgLb.text isEqualToString:t]) msgLb.text = t;
+            }
+            UILabel *senderLb = (UILabel *)[v viewWithTag:105];
+            if (senderLb) {
+                senderLb.frame = CGRectMake(18, 38, s.width - 30, 16);
+                NSString *sn = WILastSender[bid] ?: @"";
+                if (![senderLb.text isEqualToString:sn]) senderLb.text = sn;
+            }
+            // v1.2.54：时间 label 钉右上角（按真实卡宽）+ 刷新内容；v1.2.55 左移 20pt（老板定版）
+            UILabel *timeLb = (UILabel *)[v viewWithTag:104];
+            if (timeLb) {
+                timeLb.frame = CGRectMake(s.width - 126, 10, 94, 16);
+                NSString *ts = WITimeString(WILastMsgTime[bid]);
+                if (![timeLb.text isEqualToString:ts]) timeLb.text = ts;
+            }
+        } else {
+            WISnapToPill(v, objc_getAssociatedObject(self, &kWITrailingKey));   // 收起方向：立即回药丸尺寸+计数防跳
+        }
+        }];   // v1.2.58 performWithoutAnimation 收口
     };
     if ([NSThread isMainThread]) work();
     else dispatch_async(dispatch_get_main_queue(), work);
@@ -1482,7 +1446,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.60 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.59 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
