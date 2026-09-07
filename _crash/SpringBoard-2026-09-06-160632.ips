@@ -1,0 +1,851 @@
+{"app_name":"SpringBoard","timestamp":"2026-09-06 16:06:32.00 +0800","app_version":"1.0","slice_uuid":"241ed810-81d3-30fd-9807-d42bbe9d56ab","build_version":"50","platform":2,"bundleID":"com.apple.springboard","share_with_app_devs":0,"is_first_party":1,"bug_type":"309","os_version":"iPhone OS 16.6.1 (20G81)","roots_installed":0,"name":"SpringBoard","incident_id":"0FA20C25-21C3-454B-9234-DEC8E975B25A"}
+{
+  "uptime" : 58000,
+  "procRole" : "Foreground",
+  "version" : 2,
+  "userID" : 501,
+  "deployVersion" : 210,
+  "modelCode" : "iPhone15,3",
+  "coalitionID" : 1872,
+  "osVersion" : {
+    "isEmbedded" : true,
+    "train" : "iPhone OS 16.6.1",
+    "releaseType" : "User",
+    "build" : "20G81"
+  },
+  "captureTime" : "2026-09-06 16:06:31.6844 +0800",
+  "incident" : "0FA20C25-21C3-454B-9234-DEC8E975B25A",
+  "pid" : 15263,
+  "cpuType" : "ARM-64",
+  "roots_installed" : 0,
+  "bug_type" : "309",
+  "procLaunch" : "2026-09-06 16:06:06.1316 +0800",
+  "procStartAbsTime" : 1405548830911,
+  "procExitAbsTime" : 1406161541375,
+  "procName" : "SpringBoard",
+  "procPath" : "\/System\/Library\/CoreServices\/SpringBoard.app\/SpringBoard",
+  "bundleInfo" : {"CFBundleShortVersionString":"1.0","CFBundleVersion":"50","CFBundleIdentifier":"com.apple.springboard"},
+  "storeInfo" : {"deviceIdentifierForVendor":"C5574365-E289-4B1F-BFCD-27610E57B9E8"},
+  "parentProc" : "launchd",
+  "parentPid" : 1,
+  "coalitionName" : "com.apple.springboard",
+  "crashReporterKey" : "a5b7fe2e651b87b365f283fe3dbbc79ad0001e78",
+  "wasUnlockedSinceBoot" : 1,
+  "isLocked" : 0,
+  "consecutiveCrashCount" : 3,
+  "throttleTimeout" : 5,
+  "codeSigningID" : "com.apple.springboard",
+  "codeSigningTeamID" : "",
+  "codeSigningFlags" : 570434309,
+  "codeSigningValidationCategory" : 1,
+  "codeSigningTrustLevel" : 0,
+  "basebandVersion" : "1.80.02",
+  "vmRegionInfo" : "0x96c707080 is not in any region.  Bytes after previous region: 2180018305  Bytes before following region: 2240778112\n      REGION TYPE                 START - END      [ VSIZE] PRT\/MAX SHRMOD  REGION DETAIL\n      MALLOC_SMALL             8ea000000-8ea800000 [ 8192K] rw-\/rwx SM=PRV  \n--->  GAP OF 0x107800000 BYTES\n      commpage (reserved)      9f2000000-fc0000000 [ 23.2G] ---\/--- SM=NUL  ...(unallocated)",
+  "exception" : {"codes":"0x0000000000000001, 0x000000096c707080","rawCodes":[1,40474013824],"type":"EXC_BAD_ACCESS","signal":"SIGSEGV","subtype":"KERN_INVALID_ADDRESS at 0x000000096c707080"},
+  "ktriageinfo" : "VM - (arg = 0x0) pmap_enter retried due to resource shortage\nVM - (arg = 0x0) pmap_enter retried due to resource shortage\n",
+  "vmregioninfo" : "0x96c707080 is not in any region.  Bytes after previous region: 2180018305  Bytes before following region: 2240778112\n      REGION TYPE                 START - END      [ VSIZE] PRT\/MAX SHRMOD  REGION DETAIL\n      MALLOC_SMALL             8ea000000-8ea800000 [ 8192K] rw-\/rwx SM=PRV  \n--->  GAP OF 0x107800000 BYTES\n      commpage (reserved)      9f2000000-fc0000000 [ 23.2G] ---\/--- SM=NUL  ...(unallocated)",
+  "faultingThread" : 0,
+  "threads" : [{"triggered":true,"id":497815,"threadState":{"x":[{"value":6956393549,"objc-selector":"applicationProxyForIdentifier:"},{"value":6964958186,"objc-selector":"applicationProxyForBundleType:identifier:isCompanion:URL:itemID:bundleUnit:"},{"value":0},{"value":6956393549,"objc-selector":"applicationProxyForIdentifier:"},{"value":0},{"value":0},{"value":0},{"value":0},{"value":1},{"value":6964958186,"objc-selector":"applicationProxyForBundleType:identifier:isCompanion:URL:itemID:bundleUnit:"},{"value":12459356722},{"value":4222135391793408},{"value":13},{"value":10741133760},{"value":17592194529415384,"symbolLocation":17592186044416000,"symbol":"OBJC_METACLASS_$_LSApplicationProxy"},{"value":8484999384,"symbolLocation":0,"symbol":"OBJC_METACLASS_$_LSApplicationProxy"},{"value":8386093285582598241},{"value":40474013792},{"value":0},{"value":10858878256},{"value":0},{"value":0},{"value":0},{"value":8484999344,"symbolLocation":0,"symbol":"OBJC_CLASS_$_LSApplicationProxy"},{"value":0},{"value":0},{"value":9541602384,"symbolLocation":0,"symbol":"SAUILogElementViewControlling"},{"value":1},{"value":0}],"flavor":"ARM_THREAD_STATE64","lr":{"value":7029775172},"cpsr":{"value":4096},"fp":{"value":6168603120},"sp":{"value":6168602960},"esr":{"value":1442840704,"description":" Address size fault"},"pc":{"value":6914915144,"matchesCrashFrame":1},"far":{"value":40474013824}},"queue":"com.apple.main-thread","frames":[{"imageOffset":15176,"symbol":"objc_retain_x3","symbolLocation":16,"imageIndex":70},{"imageOffset":39748,"symbol":"+[LSApplicationProxy applicationProxyForBundleType:identifier:isCompanion:URL:itemID:bundleUnit:]","symbolLocation":60,"imageIndex":71},{"imageOffset":42704,"symbol":"WITrySel(objc_object*, NSString*)","symbolLocation":168,"imageIndex":37},{"imageOffset":46836,"symbol":"WIIconForBID(NSString*)","symbolLocation":696,"imageIndex":37},{"imageOffset":49088,"symbol":"WIBuildIconView(NSString*)","symbolLocation":240,"imageIndex":37},{"imageOffset":37856,"symbol":"_logos_method$_ungrouped$SBPrototypeAdvancedActivityElementViewProvider$leadingView(SBPrototypeAdvancedActivityElementViewProvider*, objc_selector*)","symbolLocation":204,"imageIndex":37},{"imageOffset":39740,"symbol":"-[SAUIElementViewController maximumSupportedLayoutModeForTargetWithOverrider:isDefaultValue:]","symbolLocation":156,"imageIndex":72},{"imageOffset":65064,"symbol":"-[SAUILayoutSpecifyingOverrider maximumSupportedLayoutMode]","symbolLocation":60,"imageIndex":72},{"imageOffset":15076,"symbol":"-[SAUILayoutSpecifyingElementViewController maximumSupportedLayoutMode]","symbolLocation":44,"imageIndex":72},{"imageOffset":25916,"symbol":"-[SAUILayoutSpecifyingElementViewController _updatePreferredLayoutModeAssertionWithPreference:]","symbolLocation":208,"imageIndex":72},{"imageOffset":17204,"symbol":"-[SAUILayoutSpecifyingElementViewController layoutModePreferenceForTargetWithOverrider:isDefaultValue:]","symbolLocation":180,"imageIndex":72},{"imageOffset":4325156,"symbol":"-[SBSystemApertureViewController layoutModePreferenceForTargetWithOverrider:isDefaultValue:]","symbolLocation":208,"imageIndex":73},{"imageOffset":66224,"symbol":"-[SAUILayoutSpecifyingOverrider layoutModePreference]","symbolLocation":60,"imageIndex":72},{"imageOffset":65112,"symbol":"-[SAUILayoutSpecifyingOverrider preferredLayoutMode]","symbolLocation":20,"imageIndex":72},{"imageOffset":57280,"symbol":"-[SAUISystemApertureManager _temporallyOrderedVisibleAlertAndActivityElements]","symbolLocation":304,"imageIndex":72},{"imageOffset":58496,"symbol":"-[SAUISystemApertureManager _reevaluatePromotedElements]","symbolLocation":152,"imageIndex":72},{"imageOffset":51788,"symbol":"-[SAUISystemApertureManager hostWillPerformLayout]","symbolLocation":52,"imageIndex":72},{"imageOffset":4295588,"symbol":"-[SBSystemApertureViewController viewWillLayoutSubviews]","symbolLocation":552,"imageIndex":73},{"imageOffset":183720,"imageIndex":39},{"imageOffset":16496,"symbol":"-[UIView(CALayerDelegate) layoutSublayersOfLayer:]","symbolLocation":1048,"imageIndex":74},{"imageOffset":40752,"symbol":"CA::Layer::layout_if_needed(CA::Transaction*)","symbolLocation":500,"imageIndex":75},{"imageOffset":119980,"symbol":"CA::Layer::layout_and_display_if_needed(CA::Transaction*)","symbolLocation":148,"imageIndex":75},{"imageOffset":190680,"symbol":"CA::Context::commit_transaction(CA::Transaction*, double, double*)","symbolLocation":444,"imageIndex":75},{"imageOffset":384640,"symbol":"CA::Transaction::commit()","symbolLocation":648,"imageIndex":75},{"imageOffset":294384,"symbol":"CA::Transaction::flush_as_runloop_observer(bool)","symbolLocation":88,"imageIndex":75},{"imageOffset":5231824,"symbol":"_UIApplicationFlushCATransaction","symbolLocation":52,"imageIndex":74},{"imageOffset":6610324,"symbol":"_UIUpdateSequenceRun","symbolLocation":84,"imageIndex":74},{"imageOffset":13314196,"symbol":"schedulerStepScheduledMainSection","symbolLocation":144,"imageIndex":74},{"imageOffset":13311472,"symbol":"runloopSourceCallback","symbolLocation":92,"imageIndex":74},{"imageOffset":864552,"symbol":"__CFRUNLOOP_IS_CALLING_OUT_TO_A_SOURCE0_PERFORM_FUNCTION__","symbolLocation":28,"imageIndex":76},{"imageOffset":915380,"symbol":"__CFRunLoopDoSource0","symbolLocation":176,"imageIndex":76},{"imageOffset":411112,"symbol":"__CFRunLoopDoSources0","symbolLocation":244,"imageIndex":76},{"imageOffset":499924,"symbol":"__CFRunLoopRun","symbolLocation":828,"imageIndex":76},{"imageOffset":521196,"symbol":"CFRunLoopRunSpecific","symbolLocation":612,"imageIndex":76},{"imageOffset":4956,"symbol":"GSEventRunModal","symbolLocation":164,"imageIndex":77},{"imageOffset":3788632,"symbol":"-[UIApplication _run]","symbolLocation":888,"imageIndex":74},{"imageOffset":3787708,"symbol":"UIApplicationMain","symbolLocation":340,"imageIndex":74},{"imageOffset":674556,"symbol":"SBSystemAppMain","symbolLocation":5052,"imageIndex":73},{"imageOffset":89580,"symbol":"start","symbolLocation":2220,"imageIndex":0}]},{"id":498003,"frames":[{"imageOffset":2932,"symbol":"start_wqthread","symbolLocation":0,"imageIndex":78}]},{"id":498046,"frames":[{"imageOffset":5496,"symbol":"__psynch_cvwait","symbolLocation":8,"imageIndex":79},{"imageOffset":32888,"symbol":"_pthread_cond_wait","symbolLocation":1232,"imageIndex":78},{"imageOffset":208532,"imageIndex":15},{"imageOffset":5816,"symbol":"_pthread_start","symbolLocation":148,"imageIndex":78},{"imageOffset":2952,"symbol":"thread_start","symbolLocation":8,"imageIndex":78}]},{"id":498064,"frames":[{"imageOffset":2932,"symbol":"start_wqthread","symbolLocation":0,"imageIndex":78}]},{"id":498073,"frames":[{"imageOffset":2932,"symbol":"start_wqthread","symbolLocation":0,"imageIndex":78}]},{"id":498078,"queue":"cn.zqbb.hello.background","frames":[{"imageOffset":4452,"symbol":"__semwait_signal","symbolLocation":8,"imageIndex":79},{"imageOffset":22664,"symbol":"nanosleep","symbolLocation":220,"imageIndex":80},{"imageOffset":731052,"symbol":"+[NSThread sleepForTimeInterval:]","symbolLocation":160,"imageIndex":81},{"imageOffset":461240,"imageIndex":16},{"imageOffset":8992,"symbol":"_dispatch_call_block_and_release","symbolLocation":32,"imageIndex":82},{"imageOffset":16044,"symbol":"_dispatch_client_callout","symbolLocation":20,"imageIndex":82},{"imageOffset":46388,"symbol":"_dispatch_lane_serial_drain","symbolLocation":668,"imageIndex":82},{"imageOffset":49316,"symbol":"_dispatch_lane_invoke","symbolLocation":384,"imageIndex":82},{"imageOffset":93404,"symbol":"_dispatch_workloop_worker_thread","symbolLocation":648,"imageIndex":82},{"imageOffset":3548,"symbol":"_pthread_wqthread","symbolLocation":288,"imageIndex":78},{"imageOffset":2940,"symbol":"start_wqthread","symbolLocation":8,"imageIndex":78}]},{"id":498094,"frames":[{"imageOffset":2932,"symbol":"start_wqthread","symbolLocation":0,"imageIndex":78}]},{"id":498095,"frames":[{"imageOffset":2932,"symbol":"start_wqthread","symbolLocation":0,"imageIndex":78}]},{"id":498097,"frames":[{"imageOffset":2932,"symbol":"start_wqthread","symbolLocation":0,"imageIndex":78}]},{"id":498101,"name":"com.apple.uikit.eventfetch-thread","frames":[{"imageOffset":3236,"symbol":"mach_msg2_trap","symbolLocation":8,"imageIndex":79},{"imageOffset":80756,"symbol":"mach_msg2_internal","symbolLocation":80,"imageIndex":79},{"imageOffset":81484,"symbol":"mach_msg_overwrite","symbolLocation":540,"imageIndex":79},{"imageOffset":4584,"symbol":"mach_msg","symbolLocation":24,"imageIndex":79},{"imageOffset":495652,"symbol":"__CFRunLoopServiceMachPort","symbolLocation":160,"imageIndex":76},{"imageOffset":500304,"symbol":"__CFRunLoopRun","symbolLocation":1208,"imageIndex":76},{"imageOffset":521196,"symbol":"CFRunLoopRunSpecific","symbolLocation":612,"imageIndex":76},{"imageOffset":270260,"symbol":"-[NSRunLoop(NSRunLoop) runMode:beforeDate:]","symbolLocation":212,"imageIndex":81},{"imageOffset":269980,"symbol":"-[NSRunLoop(NSRunLoop) runUntilDate:]","symbolLocation":64,"imageIndex":81},{"imageOffset":5045448,"symbol":"-[UIEventFetcher threadMain]","symbolLocation":416,"imageIndex":74},{"imageOffset":374052,"symbol":"__NSThread__start__","symbolLocation":716,"imageIndex":81},{"imageOffset":5816,"symbol":"_pthread_start","symbolLocation":148,"imageIndex":78},{"imageOffset":2952,"symbol":"thread_start","symbolLocation":8,"imageIndex":78}]},{"id":498102,"name":"com.apple.CoreMotion.MotionThread","frames":[{"imageOffset":3236,"symbol":"mach_msg2_trap","symbolLocation":8,"imageIndex":79},{"imageOffset":80756,"symbol":"mach_msg2_internal","symbolLocation":80,"imageIndex":79},{"imageOffset":81484,"symbol":"mach_msg_overwrite","symbolLocation":540,"imageIndex":79},{"imageOffset":4584,"symbol":"mach_msg","symbolLocation":24,"imageIndex":79},{"imageOffset":495652,"symbol":"__CFRunLoopServiceMachPort","symbolLocation":160,"imageIndex":76},{"imageOffset":500304,"symbol":"__CFRunLoopRun","symbolLocation":1208,"imageIndex":76},{"imageOffset":521196,"symbol":"CFRunLoopRunSpecific","symbolLocation":612,"imageIndex":76},{"imageOffset":794276,"symbol":"CFRunLoopRun","symbolLocation":64,"imageIndex":76},{"imageOffset":78248,"imageIndex":83},{"imageOffset":5816,"symbol":"_pthread_start","symbolLocation":148,"imageIndex":78},{"imageOffset":2952,"symbol":"thread_start","symbolLocation":8,"imageIndex":78}]},{"id":498138,"name":"SBWiFiManager callback thread","frames":[{"imageOffset":3236,"symbol":"mach_msg2_trap","symbolLocation":8,"imageIndex":79},{"imageOffset":80756,"symbol":"mach_msg2_internal","symbolLocation":80,"imageIndex":79},{"imageOffset":81484,"symbol":"mach_msg_overwrite","symbolLocation":540,"imageIndex":79},{"imageOffset":4584,"symbol":"mach_msg","symbolLocation":24,"imageIndex":79},{"imageOffset":495652,"symbol":"__CFRunLoopServiceMachPort","symbolLocation":160,"imageIndex":76},{"imageOffset":500304,"symbol":"__CFRunLoopRun","symbolLocation":1208,"imageIndex":76},{"imageOffset":521196,"symbol":"CFRunLoopRunSpecific","symbolLocation":612,"imageIndex":76},{"imageOffset":270260,"symbol":"-[NSRunLoop(NSRunLoop) runMode:beforeDate:]","symbolLocation":212,"imageIndex":81},{"imageOffset":269896,"symbol":"-[NSRunLoop(NSRunLoop) run]","symbolLocation":64,"imageIndex":81},{"imageOffset":1997140,"symbol":"-[SBWiFiManager _runManagerCallbackThread]","symbolLocation":184,"imageIndex":73},{"imageOffset":374052,"symbol":"__NSThread__start__","symbolLocation":716,"imageIndex":81},{"imageOffset":5816,"symbol":"_pthread_start","symbolLocation":148,"imageIndex":78},{"imageOffset":2952,"symbol":"thread_start","symbolLocation":8,"imageIndex":78}]},{"id":498143,"name":"CommonUtilities-WiFi-Thread","frames":[{"imageOffset":3236,"symbol":"mach_msg2_trap","symbolLocation":8,"imageIndex":79},{"imageOffset":80756,"symbol":"mach_msg2_internal","symbolLocation":80,"imageIndex":79},{"imageOffset":81484,"symbol":"mach_msg_overwrite","symbolLocation":540,"imageIndex":79},{"imageOffset":4584,"symbol":"mach_msg","symbolLocation":24,"imageIndex":79},{"imageOffset":495652,"symbol":"__CFRunLoopServiceMachPort","symbolLocation":160,"imageIndex":76},{"imageOffset":500304,"symbol":"__CFRunLoopRun","symbolLocation":1208,"imageIndex":76},{"imageOffset":521196,"symbol":"CFRunLoopRunSpecific","symbolLocation":612,"imageIndex":76},{"imageOffset":794276,"symbol":"CFRunLoopRun","symbolLocation":64,"imageIndex":76},{"imageOffset":54560,"imageIndex":84},{"imageOffset":374052,"symbol":"__NSThread__start__","symbolLocation":716,"imageIndex":81},{"imageOffset":5816,"symbol":"_pthread_start","symbolLocation":148,"imageIndex":78},{"imageOffset":2952,"symbol":"thread_start","symbolLocation":8,"imageIndex":78}]},{"id":498253,"name":"com.apple.UIKit.inProcessAnimationManager","frames":[{"imageOffset":3104,"symbol":"semaphore_wait_trap","symbolLocation":8,"imageIndex":79},{"imageOffset":17480,"symbol":"_dispatch_sema4_wait","symbolLocation":28,"imageIndex":82},{"imageOffset":19196,"symbol":"_dispatch_semaphore_wait_slow","symbolLocation":132,"imageIndex":82},{"imageOffset":4656808,"symbol":"__66-[UIViewInProcessAnimationManager startAdvancingAnimationManager:]_block_invoke_3","symbolLocation":140,"imageIndex":74},{"imageOffset":374052,"symbol":"__NSThread__start__","symbolLocation":716,"imageIndex":81},{"imageOffset":5816,"symbol":"_pthread_start","symbolLocation":148,"imageIndex":78},{"imageOffset":2952,"symbol":"thread_start","symbolLocation":8,"imageIndex":78}]},{"id":498258,"frames":[{"imageOffset":2932,"symbol":"start_wqthread","symbolLocation":0,"imageIndex":78}]},{"id":498259,"frames":[{"imageOffset":2932,"symbol":"start_wqthread","symbolLocation":0,"imageIndex":78}]},{"id":498267,"frames":[{"imageOffset":2932,"symbol":"start_wqthread","symbolLocation":0,"imageIndex":78}]},{"id":498291,"name":"WFWiFiStateMonitor callback thread","frames":[{"imageOffset":3236,"symbol":"mach_msg2_trap","symbolLocation":8,"imageIndex":79},{"imageOffset":80756,"symbol":"mach_msg2_internal","symbolLocation":80,"imageIndex":79},{"imageOffset":81484,"symbol":"mach_msg_overwrite","symbolLocation":540,"imageIndex":79},{"imageOffset":4584,"symbol":"mach_msg","symbolLocation":24,"imageIndex":79},{"imageOffset":495652,"symbol":"__CFRunLoopServiceMachPort","symbolLocation":160,"imageIndex":76},{"imageOffset":500304,"symbol":"__CFRunLoopRun","symbolLocation":1208,"imageIndex":76},{"imageOffset":521196,"symbol":"CFRunLoopRunSpecific","symbolLocation":612,"imageIndex":76},{"imageOffset":270260,"symbol":"-[NSRunLoop(NSRunLoop) runMode:beforeDate:]","symbolLocation":212,"imageIndex":81},{"imageOffset":269896,"symbol":"-[NSRunLoop(NSRunLoop) run]","symbolLocation":64,"imageIndex":81},{"imageOffset":328344,"symbol":"-[WFWiFiStateMonitor _runManagerCallbackThread]","symbolLocation":192,"imageIndex":85},{"imageOffset":374052,"symbol":"__NSThread__start__","symbolLocation":716,"imageIndex":81},{"imageOffset":5816,"symbol":"_pthread_start","symbolLocation":148,"imageIndex":78},{"imageOffset":2952,"symbol":"thread_start","symbolLocation":8,"imageIndex":78}]},{"id":498292,"name":"WFPersonalHotspotStateMonitor callback thread","frames":[{"imageOffset":3236,"symbol":"mach_msg2_trap","symbolLocation":8,"imageIndex":79},{"imageOffset":80756,"symbol":"mach_msg2_internal","symbolLocation":80,"imageIndex":79},{"imageOffset":81484,"symbol":"mach_msg_overwrite","symbolLocation":540,"imageIndex":79},{"imageOffset":4584,"symbol":"mach_msg","symbolLocation":24,"imageIndex":79},{"imageOffset":495652,"symbol":"__CFRunLoopServiceMachPort","symbolLocation":160,"imageIndex":76},{"imageOffset":500304,"symbol":"__CFRunLoopRun","symbolLocation":1208,"imageIndex":76},{"imageOffset":521196,"symbol":"CFRunLoopRunSpecific","symbolLocation":612,"imageIndex":76},{"imageOffset":270260,"symbol":"-[NSRunLoop(NSRunLoop) runMode:beforeDate:]","symbolLocation":212,"imageIndex":81},{"imageOffset":269896,"symbol":"-[NSRunLoop(NSRunLoop) run]","symbolLocation":64,"imageIndex":81},{"imageOffset":391772,"symbol":"-[WFPersonalHotspotStateMonitor _runManagerCallbackThread]","symbolLocation":352,"imageIndex":85},{"imageOffset":374052,"symbol":"__NSThread__start__","symbolLocation":716,"imageIndex":81},{"imageOffset":5816,"symbol":"_pthread_start","symbolLocation":148,"imageIndex":78},{"imageOffset":2952,"symbol":"thread_start","symbolLocation":8,"imageIndex":78}]},{"id":498301,"frames":[{"imageOffset":2932,"symbol":"start_wqthread","symbolLocation":0,"imageIndex":78}]}],
+  "usedImages" : [
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4299636736,
+    "size" : 557056,
+    "uuid" : "c3fc2ee4-367f-3086-beb8-420ad442bf88",
+    "path" : "\/usr\/lib\/dyld",
+    "name" : "dyld"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4298260480,
+    "size" : 16384,
+    "uuid" : "241ed810-81d3-30fd-9807-d42bbe9d56ab",
+    "path" : "\/System\/Library\/CoreServices\/SpringBoard.app\/SpringBoard",
+    "name" : "SpringBoard"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4298653696,
+    "size" : 65536,
+    "uuid" : "6e1a2828-ff88-39a8-a1fa-a156c07e69b4",
+    "path" : "\/usr\/lib\/systemhook-A0D947A77193A6DD.dylib",
+    "name" : "systemhook-A0D947A77193A6DD.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4298850304,
+    "size" : 32768,
+    "uuid" : "978ca172-8062-3c6b-8d1b-d77540e088ce",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/roothideinit.dylib",
+    "name" : "roothideinit.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4298932224,
+    "size" : 49152,
+    "uuid" : "dd2e66c9-fabf-3143-9f71-72b417e97826",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/basebin\/forkfix.dylib",
+    "name" : "forkfix.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4299046912,
+    "size" : 49152,
+    "uuid" : "2068af71-8dc9-3c6c-9a5d-5e5ff2edeb0f",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/basebin\/roothidehooks.dylib",
+    "name" : "roothidehooks.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4299161600,
+    "size" : 245760,
+    "uuid" : "e516a514-e35b-3ed8-93c8-b490e97806c5",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/basebin\/libjailbreak.dylib",
+    "name" : "libjailbreak.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4300603392,
+    "size" : 180224,
+    "uuid" : "0f2d1ebc-8236-344f-81fd-d6f99b256c9e",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/libellekit.dylib",
+    "name" : "libellekit.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4299554816,
+    "size" : 32768,
+    "uuid" : "195a8791-b22d-38ad-b959-a54ab4adeaed",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/libroothide.dylib",
+    "name" : "libroothide.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4301111296,
+    "size" : 131072,
+    "uuid" : "2ebbe808-5f58-348f-bce5-4f266df9e9d0",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/basebin\/libchoma.dylib",
+    "name" : "libchoma.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4301340672,
+    "size" : 32768,
+    "uuid" : "499a528b-8c4f-33e7-98e7-e095619a3000",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/roothidepatch.dylib",
+    "name" : "roothidepatch.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4301848576,
+    "size" : 81920,
+    "uuid" : "3d118c40-df93-3fe9-91f8-098ae12eb07f",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/ellekit\/MobileSafety.dylib",
+    "name" : "MobileSafety.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4302028800,
+    "size" : 65536,
+    "uuid" : "e3e4949a-19f6-37a6-aea0-c8050f47fde4",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/   Choicy.dylib",
+    "name" : "   Choicy.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4302143488,
+    "size" : 32768,
+    "uuid" : "fe449075-698e-35f2-9d1c-a315507d27e9",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/ Crane.dylib",
+    "name" : " Crane.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4302225408,
+    "size" : 98304,
+    "uuid" : "825b2f6e-b4ba-342e-8e51-a2196311556a",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/DynamicPatches\/AutoPatches.dylib",
+    "name" : "AutoPatches.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4302389248,
+    "size" : 229376,
+    "uuid" : "6aab76fe-29af-3537-a892-fd12ed0355b4",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/0Hello3Q.dylib",
+    "name" : "0Hello3Q.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4302716928,
+    "size" : 491520,
+    "uuid" : "6ce90079-6ff5-3706-882e-5a35d92b95c5",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/0hello120hz.dylib",
+    "name" : "0hello120hz.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4303339520,
+    "size" : 98304,
+    "uuid" : "52f939e7-a1ac-4618-b695-facffd7c920f",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/AirPodsVolume.dylib",
+    "name" : "AirPodsVolume.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4303552512,
+    "size" : 1572864,
+    "uuid" : "b56c78e9-4921-3e9e-8710-19b35be9131e",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/AppData.dylib",
+    "name" : "AppData.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4305600512,
+    "size" : 180224,
+    "uuid" : "f42585b4-027f-3efa-a439-039110979b7d",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/AppFixGuard.dylib",
+    "name" : "AppFixGuard.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4305846272,
+    "size" : 98304,
+    "uuid" : "a896db40-a646-3b8a-ad3e-88adde264021",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/CCSupport.dylib",
+    "name" : "CCSupport.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4306059264,
+    "size" : 32768,
+    "uuid" : "459d19e1-c8aa-339a-b7c2-ca76a1d3e68b",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/CPUthermalFaceDownLock.dylib",
+    "name" : "CPUthermalFaceDownLock.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4306141184,
+    "size" : 32768,
+    "uuid" : "97b94850-a5a5-36ae-bded-4b0669c2987d",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/CPUthermalForeground.dylib",
+    "name" : "CPUthermalForeground.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4306223104,
+    "size" : 65536,
+    "uuid" : "59d974a8-00b6-3f01-b5ae-4c0803710c6c",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/CPUthermalPrefHook.dylib",
+    "name" : "CPUthermalPrefHook.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4306354176,
+    "size" : 49152,
+    "uuid" : "7e77fc54-1c33-31c0-86e8-1fb7bf12836c",
+    "path" : "\/private\/preboot\/Cryptexes\/OS\/usr\/lib\/libobjc-trampolines.dylib",
+    "name" : "libobjc-trampolines.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4306501632,
+    "size" : 3555328,
+    "uuid" : "548b0030-8206-3c64-9b54-cd97f208d706",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/CallAssist.dylib",
+    "name" : "CallAssist.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4311040000,
+    "size" : 32768,
+    "uuid" : "e72ad3e8-9a4d-30d7-b695-83b36de499fa",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/libsandy.dylib",
+    "name" : "libsandy.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4311121920,
+    "size" : 81920,
+    "uuid" : "4dca2695-007c-3a21-9eba-031180961cf5",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/Frameworks\/Cephei.framework\/Cephei",
+    "name" : "Cephei"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4311269376,
+    "size" : 49152,
+    "uuid" : "6d9387d9-8f06-3eb6-9c72-ec2609c8979e",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/ChoicySB.dylib",
+    "name" : "ChoicySB.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4311367680,
+    "size" : 163840,
+    "uuid" : "086d4d8d-7e21-3123-8b58-9d646152d8f0",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/CraneSB.dylib",
+    "name" : "CraneSB.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4311597056,
+    "size" : 98304,
+    "uuid" : "eefbfa3f-968d-3bdb-b5c3-9daecf83c9ea",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/libcrane.dylib",
+    "name" : "libcrane.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4311744512,
+    "size" : 32768,
+    "uuid" : "86a85644-29b3-31de-91f9-1e04fd0baa32",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/libundirect.dylib",
+    "name" : "libundirect.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4311826432,
+    "size" : 32768,
+    "uuid" : "3d99bee5-dd7c-3b03-8d2e-556506abf026",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/libroot.dylib",
+    "name" : "libroot.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4311924736,
+    "size" : 32768,
+    "uuid" : "150556e6-fb47-3663-87b0-df2cecf71255",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/DaemonDisabler.dylib",
+    "name" : "DaemonDisabler.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4312006656,
+    "size" : 868352,
+    "uuid" : "5f577ec0-11be-3cfb-82c4-fe48bdd2a390",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/HammerIt.dylib",
+    "name" : "HammerIt.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4313219072,
+    "size" : 425984,
+    "uuid" : "45147189-9740-3dd5-9b43-f971e657c05d",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/Lynx.dylib",
+    "name" : "Lynx.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4313776128,
+    "size" : 49152,
+    "uuid" : "45d35811-7716-3a01-9f8a-4ee9f428c932",
+    "path" : "\/System\/Library\/ControlCenter\/Bundles\/FocusUIModule.bundle\/FocusUIModule",
+    "name" : "FocusUIModule"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4313890816,
+    "size" : 65536,
+    "uuid" : "795d69b2-4997-4322-925b-debeb903474b",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/NotificationIslandPersist.dylib",
+    "name" : "NotificationIslandPersist.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4314021888,
+    "size" : 49152,
+    "uuid" : "bac5c59e-7851-3870-98a2-9cbb3eca0bb7",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/OneNotificationListFFS.dylib",
+    "name" : "OneNotificationListFFS.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4314120192,
+    "size" : 524288,
+    "uuid" : "8e39351b-a28f-3afe-8d94-b6c76c027c5b",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/PerfectDynamiclsland.dylib",
+    "name" : "PerfectDynamiclsland.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4314824704,
+    "size" : 98304,
+    "uuid" : "c06dbeac-f218-45be-8b04-ab810b4357cb",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/SOISM.dylib",
+    "name" : "SOISM.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4315004928,
+    "size" : 294912,
+    "uuid" : "62c158a9-9734-33ce-863f-07b852bf03bf",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/SnapVision.dylib",
+    "name" : "SnapVision.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4315430912,
+    "size" : 229376,
+    "uuid" : "bcb9aadf-e53a-3bee-a396-9399b850da3b",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/Frameworks\/Orion.framework\/Orion",
+    "name" : "Orion"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4316053504,
+    "size" : 360448,
+    "uuid" : "98b1bf15-2b5a-3aa1-a360-f4021fe7c9b6",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/Snapper4.dylib",
+    "name" : "Snapper4.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4316577792,
+    "size" : 81920,
+    "uuid" : "c423b7a5-3936-3604-b467-9cd904f46742",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/SneakyCam.dylib",
+    "name" : "SneakyCam.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4316708864,
+    "size" : 32768,
+    "uuid" : "4b3f5516-1edb-3054-8a17-daf87820a365",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/SneakyCamCCRegistration.dylib",
+    "name" : "SneakyCamCCRegistration.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4316790784,
+    "size" : 32768,
+    "uuid" : "6b94551e-4056-3479-8026-355539638e50",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/SneakySupport.dylib",
+    "name" : "SneakySupport.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4316872704,
+    "size" : 851968,
+    "uuid" : "52ac0f1a-0bdb-3aa2-93c3-1daff9a01b35",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/SquidGesturePro.dylib",
+    "name" : "SquidGesturePro.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4317970432,
+    "size" : 32768,
+    "uuid" : "e4bc330d-d5ab-39ee-a290-440117fc6fc0",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/ControlCenter\/Bundles\/CCHammerItClipBoard.bundle\/CCHammerItClipBoard",
+    "name" : "CCHammerItClipBoard"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4318052352,
+    "size" : 32768,
+    "uuid" : "5f223df3-1511-3dc6-9ea4-03905a6d6a91",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/ControlCenter\/Bundles\/CCHammerItOCR.bundle\/CCHammerItOCR",
+    "name" : "CCHammerItOCR"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4318134272,
+    "size" : 32768,
+    "uuid" : "0104c55d-d602-31c0-afdc-b0a6282d9ae0",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/ControlCenter\/Bundles\/CCHammerItOCRTranslate.bundle\/CCHammerItOCRTranslate",
+    "name" : "CCHammerItOCRTranslate"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4318216192,
+    "size" : 98304,
+    "uuid" : "5eee4d3c-9da4-3ff4-844f-93acff268975",
+    "path" : "\/System\/Library\/ControlCenter\/Bundles\/ReplayKitModule.bundle\/ReplayKitModule",
+    "name" : "ReplayKitModule"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4318380032,
+    "size" : 147456,
+    "uuid" : "cccddc98-6a35-3779-ab01-07d7880a0c14",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/SystemBox.dylib",
+    "name" : "SystemBox.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4318576640,
+    "size" : 49152,
+    "uuid" : "14c50388-9f01-3938-a532-eaef42fd8ba1",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/TrollCM.dylib",
+    "name" : "TrollCM.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4318674944,
+    "size" : 32768,
+    "uuid" : "4df652c2-d2c2-3131-9fee-33967bff40de",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/TrollGestureKiller.dylib",
+    "name" : "TrollGestureKiller.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4318756864,
+    "size" : 20725760,
+    "uuid" : "dd58dabf-b8dd-3c13-b03c-bdbb6dcdfdf9",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/TrollOpenJB.dylib",
+    "name" : "TrollOpenJB.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4345446400,
+    "size" : 32768,
+    "uuid" : "35179230-b660-32e2-b397-43eefd3f81f4",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/TrollOpenKeyboard.dylib",
+    "name" : "TrollOpenKeyboard.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4345528320,
+    "size" : 81920,
+    "uuid" : "c696347f-e344-3f35-b141-57175d1aa9a2",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/Unseen.dylib",
+    "name" : "Unseen.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4345724928,
+    "size" : 147456,
+    "uuid" : "a2febd43-0eb2-3b92-b691-834dc4e2b86a",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/usr\/lib\/TweakInject\/ios16dao.dylib",
+    "name" : "ios16dao.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4346462208,
+    "size" : 32768,
+    "uuid" : "31011bfb-a831-3e69-9f37-8ac1e196f4eb",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/ControlCenter\/CCSupport_Providers\/CCNoiseControlProvider.bundle\/CCNoiseControlProvider",
+    "name" : "CCNoiseControlProvider"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4347478016,
+    "size" : 32768,
+    "uuid" : "4f998d4d-cc46-31e1-ba82-7fb9b2582750",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/ControlCenter\/CCSupport_Providers\/HomeProvider.bundle\/HomeProvider",
+    "name" : "HomeProvider"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4366729216,
+    "size" : 32768,
+    "uuid" : "1e11498c-15fc-3806-a539-3330584a71f3",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/ControlCenter\/Bundles\/CAPerfHUDModule.bundle\/CAPerfHUDModule",
+    "name" : "CAPerfHUDModule"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4366811136,
+    "size" : 49152,
+    "uuid" : "90b23e77-0d1d-3999-b32e-02bb4c548732",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/ControlCenter\/Bundles\/CCCurrentModule.bundle\/CCCurrentModule",
+    "name" : "CCCurrentModule"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4366909440,
+    "size" : 32768,
+    "uuid" : "e5e99226-201f-3554-8579-40ecc66e4ad7",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/ControlCenter\/Bundles\/CCCPUModule.bundle\/CCCPUModule",
+    "name" : "CCCPUModule"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4367286272,
+    "size" : 32768,
+    "uuid" : "b77f16ff-448e-3c18-a982-571b7b480281",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/ControlCenter\/Bundles\/WhitePointModule.bundle\/WhitePointModule",
+    "name" : "WhitePointModule"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4368023552,
+    "size" : 49152,
+    "uuid" : "46d30532-895d-3526-9926-6a8049ff2718",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/ControlCenter\/Bundles\/TinyDisplayModule.bundle\/TinyDisplayModule",
+    "name" : "TinyDisplayModule"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4368760832,
+    "size" : 32768,
+    "uuid" : "027216aa-5e7a-3ef8-886e-017ea675fd38",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/ControlCenter\/Bundles\/CCVibration.bundle\/CCVibration",
+    "name" : "CCVibration"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4365008896,
+    "size" : 32768,
+    "uuid" : "e52539d7-c311-3664-82b0-134f7daa54ce",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/ControlCenter\/Bundles\/MuteModule.bundle\/MuteModule",
+    "name" : "MuteModule"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4348461056,
+    "size" : 65536,
+    "uuid" : "0fd00945-7ac3-34e7-aa5c-43a421715951",
+    "path" : "\/System\/Library\/SpringBoardPlugins\/StoreDemoPlugin.servicebundle\/StoreDemoPlugin",
+    "name" : "StoreDemoPlugin"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4353589248,
+    "size" : 65536,
+    "uuid" : "25668d57-6b2a-36fb-8117-2636c1c23e8f",
+    "path" : "\/private\/var\/containers\/Bundle\/Application\/.jbroot-A0D947A77193A6DD\/Library\/Frameworks\/AltList.framework\/AltList",
+    "name" : "AltList"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 6914899968,
+    "size" : 278432,
+    "uuid" : "eb7faf21-5c9f-3784-8907-affa6d92bc3b",
+    "path" : "\/usr\/lib\/libobjc.A.dylib",
+    "name" : "libobjc.A.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7029735424,
+    "size" : 2060288,
+    "uuid" : "7e00a63f-fe95-39a8-a82e-c1ca72d306ab",
+    "path" : "\/System\/Library\/Frameworks\/CoreServices.framework\/CoreServices",
+    "name" : "CoreServices"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 9417961472,
+    "size" : 118784,
+    "uuid" : "a7ae2b32-8835-3372-9ea8-420ae86efea3",
+    "path" : "\/System\/Library\/PrivateFrameworks\/SystemApertureUI.framework\/SystemApertureUI",
+    "name" : "SystemApertureUI"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 8146132992,
+    "size" : 11976704,
+    "uuid" : "91d09b29-a328-3a4c-bee6-d1eb63791954",
+    "path" : "\/System\/Library\/PrivateFrameworks\/SpringBoard.framework\/SpringBoard",
+    "name" : "SpringBoard"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7065804800,
+    "size" : 25317376,
+    "uuid" : "7d57a1d1-856f-338d-97db-880c4ec8b02e",
+    "path" : "\/System\/Library\/PrivateFrameworks\/UIKitCore.framework\/UIKitCore",
+    "name" : "UIKitCore"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7053963264,
+    "size" : 3645440,
+    "uuid" : "8682cc56-125a-3565-8075-978cc718b93f",
+    "path" : "\/System\/Library\/Frameworks\/QuartzCore.framework\/QuartzCore",
+    "name" : "QuartzCore"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7031795712,
+    "size" : 4096000,
+    "uuid" : "a900b459-0127-379e-9cba-0eab9c5d559f",
+    "path" : "\/System\/Library\/Frameworks\/CoreFoundation.framework\/CoreFoundation",
+    "name" : "CoreFoundation"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 8027500544,
+    "size" : 36864,
+    "uuid" : "cd8d7195-14e1-3c7c-a8c9-50ccea9f2a17",
+    "path" : "\/System\/Library\/PrivateFrameworks\/GraphicsServices.framework\/GraphicsServices",
+    "name" : "GraphicsServices"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 8640548864,
+    "size" : 49140,
+    "uuid" : "aa302f5a-ffe5-327a-a003-3b288b935de1",
+    "path" : "\/usr\/lib\/system\/libsystem_pthread.dylib",
+    "name" : "libsystem_pthread.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 8088494080,
+    "size" : 229352,
+    "uuid" : "681b06a0-7f6b-3fa3-a2ce-063dc1da7b1b",
+    "path" : "\/usr\/lib\/system\/libsystem_kernel.dylib",
+    "name" : "libsystem_kernel.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7154561024,
+    "size" : 516084,
+    "uuid" : "073251d1-d4c9-3774-8cee-75210751a5d8",
+    "path" : "\/usr\/lib\/system\/libsystem_c.dylib",
+    "name" : "libsystem_c.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 6933958656,
+    "size" : 9297920,
+    "uuid" : "1715de5d-0893-3af0-b0c0-550bb14f91ec",
+    "path" : "\/System\/Library\/Frameworks\/Foundation.framework\/Foundation",
+    "name" : "Foundation"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7154270208,
+    "size" : 290816,
+    "uuid" : "5d16936b-4e4c-3276-ba7a-69c9bc760aba",
+    "path" : "\/usr\/lib\/system\/libdispatch.dylib",
+    "name" : "libdispatch.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7222599680,
+    "size" : 4259840,
+    "uuid" : "c28fb653-7e33-3a47-97e7-38a8df23dbf9",
+    "path" : "\/System\/Library\/Frameworks\/CoreMotion.framework\/CoreMotion",
+    "name" : "CoreMotion"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7487569920,
+    "size" : 122880,
+    "uuid" : "7849e435-82a0-3ad4-b2f0-ce282e6d4133",
+    "path" : "\/System\/Library\/PrivateFrameworks\/CommonUtilities.framework\/CommonUtilities",
+    "name" : "CommonUtilities"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 8987979776,
+    "size" : 823296,
+    "uuid" : "33901908-7e81-32a3-9fc1-1c28bf6d81fd",
+    "path" : "\/System\/Library\/PrivateFrameworks\/WiFiKit.framework\/WiFiKit",
+    "name" : "WiFiKit"
+  },
+  {
+    "size" : 0,
+    "source" : "A",
+    "base" : 0,
+    "uuid" : "00000000-0000-0000-0000-000000000000"
+  }
+],
+  "sharedCache" : {
+  "base" : 6914146304,
+  "size" : 3034284032,
+  "uuid" : "47baeef3-e430-3c88-ae33-d59700346854"
+},
+  "vmSummary" : "ReadOnly portion of Libraries: Total=1.4G resident=0K(0%) swapped_out_or_unallocated=1.4G(100%)\nWritable regions: Total=683.7M written=0K(0%) resident=0K(0%) swapped_out=0K(0%) unallocated=683.7M(100%)\n\n                                VIRTUAL   REGION \nREGION TYPE                        SIZE    COUNT (non-coalesced) \n===========                     =======  ======= \nAccelerate framework               128K        1 \nActivity Tracing                   256K        1 \nCG raster data                   566.7M      107 \nColorSync                          480K       27 \nCoreAnimation                     3424K       99 \nCoreUI image data                   16K        1 \nFoundation                         928K        3 \nImage IO                          18.2M       23 \nKernel Alloc Once                   32K        1 \nMALLOC                           648.0M      236 \nMALLOC guard page                  128K        8 \nMemory Tag 255                      16K        1 \nSQLite page cache                 1536K       12 \nSTACK GUARD                        320K       20 \nStack                             11.1M       20 \nVM_ALLOCATE                        848K       15 \n__AUTH                            5127K      610 \n__AUTH_CONST                      46.5M     1164 \n__CTF                               824        1 \n__DATA                            27.9M     1230 \n__DATA_CONST                      65.6M     1236 \n__DATA_DIRTY                      10.9M     1051 \n__FONT_DATA                        346K        3 \n__INCBIN                            32K        1 \n__INFO_FILTER                         8        1 \n__LINKEDIT                       322.8M       71 \n__OBJC_RO                         79.8M        1 \n__OBJC_RW                         2466K        1 \n__TEXT                             1.1G     1276 \ndyld private memory                272K        1 \nmapped file                        1.2G      528 \nshared memory                       48K        3 \n===========                     =======  ======= \nTOTAL                              4.1G     7753 \n",
+  "legacyInfo" : {
+  "threadTriggered" : {
+    "queue" : "com.apple.main-thread"
+  }
+},
+  "logWritingSignature" : "6b486ab249cf755fa569685aff2fee9758ae2d44",
+  "trialInfo" : {
+  "rollouts" : [
+
+  ],
+  "experiments" : [
+
+  ]
+}
+}

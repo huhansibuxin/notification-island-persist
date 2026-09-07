@@ -18,3 +18,5 @@ ERROR_ON_WARNINGS = 0
 
 include $(THEOS)/makefiles/common.mk
 include $(THEOS_MAKE_PATH)/tweak.mk
+SUBPROJECTS += niprefs
+include $(THEOS_MAKE_PATH)/aggregate.mk

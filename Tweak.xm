@@ -49,6 +49,9 @@
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
 // 几十次，旧版每条日志同步开文件→写→关文件全在主线程 → 掉帧。现在主线程只做字符串拼装。
+// v1.2.25：日志开关（设置页，默认关）——WILog 首行 gate，关时零格式化零落盘。
+static BOOL WIPrefEnabled = YES; // 设置页全局（完整状态区在通知入口前，WILog 需要前置这两个 BOOL）
+static BOOL WIPrefLogging = NO;
 static dispatch_queue_t WILogQueue(void) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
@@ -56,6 +59,7 @@ static dispatch_queue_t WILogQueue(void) {
     return q;
 }
 static void WILog(NSString *fmt, ...) {
+    if (!WIPrefLogging) return; // v1.2.25：日志开关（设置页，默认关）——关时零格式化零落盘
     va_list ap; va_start(ap, fmt);
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
@@ -265,37 +269,45 @@ static UIImage *WIRenderIconFromAppIcon(id appIcon, NSString *bid) {
         WILog(@"ICON render bad-size=%lu type=%@ bid=%@", (unsigned long)size, atypeStr, bid);
         return nil;
     }
-    // 解析布局串 {Name=ddBQ} → 顶层标量字段序列 + 偏移
+    // 解析布局串 → 标量字段序列 + 偏移（嵌套结构体字段拍平收集）。
+    // v1.2.25 修图标模糊根因：设备日志实锤编码 {SBIconImageInfo={CGSize=dd}dd}，旧解析
+    // 循环条件 *p != '}' 在 CGSize 收括号处提前退出（日志 fields= 空），结构体全零传入
+    // → generateIconImageWithInfo 只能返回默认低清图。修法：跳过 '{' 后的结构体名再收集，
+    // 嵌套字段拍平（CGSize 的 w/h 正是要填的尺寸），已知布局填 size=75x75 + scale=屏幕倍数。
     char fields[32] = {0};
     NSUInteger offs[32] = {0};
     int nf = 0;
     const char *eq = strchr(atype, '=');
     if (eq) {
         int depth = 0;
+        int skipName = 0;
         NSUInteger off = 0;
-        const char *BRACES = "{}"; // 从字符串取字符，避免 char 字面量干扰括号统计
-        for (const char *p = eq + 1; *p && *p != BRACES[1] && nf < 31; p++) {
-            if (*p == BRACES[0]) { depth++; continue; }
-            if (*p == BRACES[1]) { if (depth > 0) depth--; continue; }
-            if (*p == '(') { while (*p && *p != ')') p++; if (!*p) break; continue; }
-            if (depth > 0) continue; // 嵌套结构体字段跳过（SBIconImageInfo 预期全是标量）
+        for (const char *p = eq + 1; *p && nf < 31; p++) {
+            char c = *p;
+            if (c == '{') { depth++; skipName = 1; continue; }      // 进嵌套体：先跳过结构体名
+            if (c == '}') { if (depth <= 0) break; depth--; continue; }
+            if (c == '=') { skipName = 0; continue; }
+            if (skipName) continue;
+            if (c == '(') { while (*p && *p != ')') p++; if (!*p) break; continue; }
+            if (c == ',') continue;
             NSUInteger fs = 0, fa = 0;
-            char ft[2] = { *p, 0 };
+            char ft[2] = { c, 0 };
             NSGetSizeAndAlignment(ft, &fs, &fa);
             if (fa > 1) off = (off + fa - 1) & ~(fa - 1);
-            fields[nf] = *p;
+            fields[nf] = c;
             offs[nf] = off;
             nf++;
             off += fs;
         }
     }
-    NSUInteger firstDOff = NSUIntegerMax, secondDOff = NSUIntegerMax, intOff = NSUIntegerMax;
+    // 填值：拍平后前三个 double = w / h / scale（{CGSize=dd}dd 布局实锤）；整数型字段留给变体循环
+    NSUInteger dOffs[3] = { NSUIntegerMax, NSUIntegerMax, NSUIntegerMax };
+    NSUInteger intOff = NSUIntegerMax;
     NSUInteger intSize = 8;
     int dSeen = 0;
     for (int i = 0; i < nf; i++) {
         char c = fields[i];
-        if ((c == 'd' || c == 'f') && dSeen == 0) { firstDOff = offs[i]; dSeen++; }
-        else if ((c == 'd' || c == 'f') && dSeen == 1) { secondDOff = offs[i]; dSeen++; }
+        if ((c == 'd' || c == 'f') && dSeen < 3) { dOffs[dSeen++] = offs[i]; }
         else if (strchr("iIlLqQsScC", c) && intOff == NSUIntegerMax) {
             NSUInteger fs = 0, fa = 0;
             char ft[2] = { c, 0 };
@@ -310,8 +322,10 @@ static UIImage *WIRenderIconFromAppIcon(id appIcon, NSString *bid) {
     const long variants[5] = {0, 2, 4, 1, 3};
     for (int v = 0; v < 5 && !result; v++) {
         memset(buf, 0, size);
-        if (firstDOff != NSUIntegerMax) { double dv = 59.0; memcpy((char *)buf + firstDOff, &dv, sizeof(double)); }
-        if (secondDOff != NSUIntegerMax) { double dv = [UIScreen mainScreen].scale; memcpy((char *)buf + secondDOff, &dv, sizeof(double)); }
+        double dv0 = 75.0; // 25pt@3x=75px：覆盖 leading 24pt / 药丸 20pt 最大消费点，只渲染一次
+        if (dOffs[0] != NSUIntegerMax) memcpy((char *)buf + dOffs[0], &dv0, sizeof(double));
+        if (dOffs[1] != NSUIntegerMax) memcpy((char *)buf + dOffs[1], &dv0, sizeof(double));
+        if (dOffs[2] != NSUIntegerMax) { double sc = [UIScreen mainScreen].scale; memcpy((char *)buf + dOffs[2], &sc, sizeof(double)); }
         if (intOff != NSUIntegerMax) { long lv = variants[v]; memcpy((char *)buf + intOff, &lv, intSize); }
         @try {
             NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
@@ -324,7 +338,9 @@ static UIImage *WIRenderIconFromAppIcon(id appIcon, NSString *bid) {
             id r = (__bridge id)ret;
             if ([r isKindOfClass:[UIImage class]]) {
                 result = r;
-                WILog(@"ICON render ok variant=%ld bid=%@", variants[v], bid);
+                WILog(@"ICON render ok variant=%ld pt=%@ scale=%.0f px=%.0fx%.0f bid=%@",
+                      variants[v], NSStringFromCGSize([(UIImage *)r size]), [(UIImage *)r scale],
+                      [(UIImage *)r size].width * [(UIImage *)r scale], [(UIImage *)r size].height * [(UIImage *)r scale], bid);
             }
         } @catch (id e) { break; }
     }
@@ -732,18 +748,68 @@ static void WIInvalidatePill(NSString *bid) {
 // v1.2.11 在此蹭车时拆+重注册死元素 → invalidate 的 transition 打断 PiP 录制（实机证伪）。
 // v1.2.12 改零动作：只排观察，绝不碰元素；另加探针记录 PiP 激活时框架的调用路径，
 // 为后续精准修复攒证据（APERTURE-REG/EVAL/LAYOUT/VC-DID-DISAPPEAR 打点）。
+// ---------- 设置页状态（v1.2.25：PreferenceLoader 设置页 niprefs，plist 直读 + Darwin 通知热加载） ----------
+// plist: /var/mobile/Library/Preferences/com.huhansibuxin.notificationislandpersist.plist
+//   enabled  总开关（默认 YES）      logging  调试日志（默认 NO）
+//   app.<bid>  分 App 常驻开关（YES=常驻）；未开关过的默认值：微信/QQ 常驻，其余不常驻
+// 黑名单（WIForbiddenBids）恒为不可上岛的底线，与白名单开关叠加生效。
+#define WIPREFS_PATH       @"/var/mobile/Library/Preferences/com.huhansibuxin.notificationislandpersist.plist"
+#define WIPREFS_NOTIFY     "com.huhansibuxin.notificationislandpersist.prefschanged"
+static NSMutableSet<NSString *> *WIPersistentBIDs = nil; // 白名单：允许常驻的 bid（WIPrefEnabled/WIPrefLogging 定义在文件头日志区）
+
+static void WIReadPrefs(void) {
+    @try {
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:WIPREFS_PATH] ?: @{};
+        WIPrefEnabled = d[@"enabled"] ? [d[@"enabled"] boolValue] : YES;
+        WIPrefLogging = d[@"logging"] ? [d[@"logging"] boolValue] : NO;
+        [WIPersistentBIDs removeAllObjects];
+        for (NSString *k in d) {
+            if ([k hasPrefix:@"app."] && [d[k] boolValue]) {
+                NSString *bid = [k substringFromIndex:4];
+                if (bid.length) [WIPersistentBIDs addObject:bid];
+            }
+        }
+        // 未开关过的 App 走默认值：微信 + QQ 常驻（老板指定），显式关过的不恢复
+        for (NSString *b in @[ @"com.tencent.xin", @"com.tencent.mqq" ]) {
+            NSString *k = [@"app." stringByAppendingString:b];
+            if (d[k] == nil || [d[k] boolValue]) [WIPersistentBIDs addObject:b];
+        }
+    } @catch (id e) {}
+}
+
+// Darwin 通知回调（不在主线程！——CFNotificationCenterGetDarwinNotifyCenter 回调线程约束，
+// 状态更新与视图动作全部回主队列，延续 v1.2.19/v1.2.24 线程纪律）
+static void WIPrefsChangedCB(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        WIReadPrefs();
+        WILog(@"PREFS reloaded enabled=%d logging=%d whitelist=%lu", WIPrefEnabled, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
+        if (!WIPrefEnabled) {
+            for (NSString *bid in [WIPillViews copy]) WIInvalidatePill(bid); // 总开关关 → 全部下屏
+        } else {
+            for (NSString *bid in [WIPillViews copy]) {
+                if (![WIPersistentBIDs containsObject:bid]) WIInvalidatePill(bid); // 白名单被关 → 单个下屏
+            }
+        }
+    });
+}
+
 // ---------- Hook 通知到达（只读，不改原生显示） ----------
 // 通知到达统一入口（v1.2.19：计数只走 bulletin 这一路；banner 路不带 count）。
 // v1.2.18 实机日志钉死：每条真实消息 bulletin 先入库、banner 后到，双路都计数 = 翻倍。
 // v1.2.22：单个 App 禁止上岛黑名单（老板点名 com.apple.shortcuts——每次注销/开机
 // 快捷指令自动化通知都会上岛）。入口拦截：不计数/不预取/不注册，全链路零痕迹。
-// TODO 后续接设置页/plist 动态读取。
+// v1.2.25：黑名单 TODO 落地——设置页白名单（WIPersistentBIDs）+ 总开关一起在入口拦截。
 static NSSet<NSString *> *WIForbiddenBids = nil;
 
 static void WINotificationArrived(NSString *bid, BOOL count) {
-    if (!bid || ![bid length]) bid = @"unknown"; // 所有通知都接管
+    if (!bid || ![bid length]) bid = @"unknown";
+    if (!WIPrefEnabled) return; // 总开关关：全链路零痕迹
     if ([WIForbiddenBids containsObject:bid]) {
         WILog(@"NOTIF blocked bid=%@ (forbidden)", bid);
+        return;
+    }
+    if (![WIPersistentBIDs containsObject:bid]) { // v1.2.25：白名单外不常驻（老板语义：打开=常驻，关闭=不常驻）
+        WILog(@"NOTIF skipped bid=%@ (not whitelisted)", bid);
         return;
     }
     if (count) {
@@ -860,6 +926,12 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIFetching   = [NSMutableSet set];
     WIFailedBIDs = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WIForbiddenBids = [NSSet setWithArray:@[ @"com.apple.shortcuts", @"com.github.stormbreaker.prod", @"com.apple.Health", @"com.apple.ReplayKitNotifications" ]]; // v1.2.22：禁上岛黑名单（快捷指令+GitHub+健康，后续接设置页）
-    WILog(@"=== NotificationIslandPersist v1.2.24 loaded, springboard pid=%d ===", getpid());
+    WIForbiddenBids = [NSSet setWithArray:@[ @"com.apple.shortcuts", @"com.github.stormbreaker.prod", @"com.apple.Health", @"com.apple.ReplayKitNotifications" ]]; // v1.2.22：禁上岛黑名单（快捷指令+GitHub+健康+录屏，恒为底线）
+    // v1.2.25：设置页状态装载 + Darwin 通知热加载（plist 直读不走 cfprefsd，改开关即时生效）
+    WIPersistentBIDs = [NSMutableSet set];
+    WIReadPrefs();
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                                    WIPrefsChangedCB, CFSTR(WIPREFS_NOTIFY), NULL,
+                                    CFNotificationSuspensionBehaviorDeliverImmediately);
+    WILog(@"=== NotificationIslandPersist v1.2.25 loaded, springboard pid=%d ===", getpid());
 }
