@@ -18,3 +18,6 @@ ERROR_ON_WARNINGS = 0
 
 include $(THEOS)/makefiles/common.mk
 include $(THEOS_MAKE_PATH)/tweak.mk
+# 设置页 prefs bundle（Choicy 同款结构：PreferenceBundles + entry 级 bundle 键 + AltList 链接）
+SUBPROJECTS += niprefs
+include $(THEOS_MAKE_PATH)/aggregate.mk

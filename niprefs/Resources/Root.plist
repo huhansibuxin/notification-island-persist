@@ -2,15 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>entry</key>
-	<dict>
-		<key>cell</key>
-		<string>PSLinkCell</string>
-		<key>label</key>
-		<string>通知常驻岛</string>
-		<key>icon</key>
-		<string>icon.png</string>
-	</dict>
+	<key>title</key>
+	<string>通知常驻</string>
 	<key>items</key>
 	<array>
 		<dict>
@@ -18,8 +11,6 @@
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>通知常驻岛</string>
-			<key>footerText</key>
-			<string>通知在原生灵动岛显示结束后续命为常驻小药丸（左 App 图标 + 右未读计数），点击跳对应 App，打开 App 自动下屏。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -60,14 +51,10 @@
 		<dict>
 			<key>cell</key>
 			<string>PSLinkListCell</string>
-			<key>detail</key>
-			<string>ATLApplicationListMultiSelectionController</string>
-			<key>bundle</key>
-			<string>AltList</string>
-			<key>isController</key>
-			<true/>
 			<key>label</key>
 			<string>选择常驻 App</string>
+			<key>detail</key>
+			<string>ATLApplicationListMultiSelectionController</string>
 			<key>defaults</key>
 			<string>com.huhansibuxin.notificationislandpersist</string>
 			<key>key</key>
@@ -87,6 +74,20 @@
 			<true/>
 			<key>hideSearchBarWhileScrolling</key>
 			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>功能说明</string>
+			<key>footerText</key>
+			<string>通知在原生灵动岛显示结束后续命为常驻小药丸（左 App 图标 + 右未读计数），点击跳对应 App，打开 App 自动下屏。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>© 2026 huhansibuxin (GitHub: huhansibuxin)</string>
 		</dict>
 	</array>
 </dict>

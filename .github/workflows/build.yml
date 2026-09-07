@@ -49,6 +49,25 @@ jobs:
           mv sdks-master/iPhoneOS16.5.sdk .
           rm -rf sdks-master master.zip
 
+      # AltList：App 多选子页的 ATL 控制器由它提供（Choicy 同款依赖）。
+      # 官方 install_to_theos.sh 只装默认(要 14.5 SDK)+rootless 两个 scheme，且其 Makefile 声明
+      # PRIVATE_FRAMEWORKS = Preferences（16.5 社区 SDK 缺 Preferences.tbd 会挂）——
+      # 处理：sed 删掉该声明改用 dynamic_lookup + make 命令行覆盖 TARGET，rootless/roothide 各编一份
+      - name: Install AltList
+        run: |
+          git clone --depth 1 https://github.com/opa334/AltList.git ${{ runner.temp }}/altlist
+          cd ${{ runner.temp }}/altlist
+          sed -i '' '/_PRIVATE_FRAMEWORKS/d' Makefile
+          make clean
+          make FINALPACKAGE=1 TARGET=iphone:clang:16.5:15.0 THEOS_PACKAGE_SCHEME=rootless \
+            AltList_LDFLAGS="-install_name @rpath/AltList.framework/AltList -Wl,-undefined,dynamic_lookup"
+          cp -Rv ./.theos/obj/AltList.framework ${{ runner.temp }}/theos/lib/iphone/rootless/
+          make clean
+          make FINALPACKAGE=1 TARGET=iphone:clang:16.5:15.0 THEOS_PACKAGE_SCHEME=roothide \
+            AltList_LDFLAGS="-install_name @rpath/AltList.framework/AltList -Wl,-undefined,dynamic_lookup"
+          mkdir -p ${{ runner.temp }}/theos/lib/iphone/roothide
+          cp -Rv ./.theos/obj/AltList.framework ${{ runner.temp }}/theos/lib/iphone/roothide/
+
       - name: Build
         run: make package
 
