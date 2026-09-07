@@ -804,13 +804,20 @@ static void WIInvalidatePill(NSString *bid) {
                 if (pill && pill.hidden != exp) pill.hidden = exp;
                 if (lead) {
                     UILabel *msgLb = (UILabel *)[lead viewWithTag:103];
+                    UIImageView *iv = (UIImageView *)[lead viewWithTag:101];
+                    UIView *dot = [lead viewWithTag:102];
                     if (exp) {
+                        // v1.2.52 老板定版：大窗图标往右一点（贴角落太死板）
+                        if (iv) iv.frame = CGRectMake(12, 8, 24, 24);
+                        if (dot) dot.frame = CGRectMake(19, 15, 10, 10);
                         if (msgLb) {
                             NSString *t = WILastMsg[bid] ?: @"";
                             if (![msgLb.text isEqualToString:t]) msgLb.text = t;
                             if (msgLb.hidden) msgLb.hidden = NO;
                         }
                     } else {
+                        if (iv) iv.frame = CGRectMake(4, 4, 24, 24);
+                        if (dot) dot.frame = CGRectMake(11, 11, 10, 10);
                         if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
                         CGRect f = lead.frame;
                         if (fabs(f.size.width - 32) > 0.5 || fabs(f.size.height - 32) > 0.5) {
@@ -900,7 +907,10 @@ static void WIInvalidatePill(NSString *bid) {
     // v1.2.46：显隐权威=实时 mode 判定，走到这里必然该显示
     if (lb.hidden) lb.hidden = NO;
     CGRect f = lb.frame;
-    if (f.size.width == 0) { f.size.width = 20; lb.frame = f; }
+    // v1.2.52：宽度按 mode 定——大窗(3)加宽到 28（文字左对齐 → 字形离卡右边缘缩进，
+    // 老板定版"数字往中心靠一点"）；药丸(2)保持 20 紧凑
+    CGFloat targetW = (liveMode == 3) ? 28.0 : 20.0;
+    if (fabs(f.size.width - targetW) > 0.5) { f.size.width = targetW; lb.frame = f; }
     // v1.2.40 CPU 优化：本 getter 每帧布局被调（每秒几十次），文本没变就不 setText
     //（UILabel.text setter 内部有相等比较但仍走 ObjC 消息+字符串比较，重复设置纯浪费）
     NSString *t = ([bid isEqualToString:@"unknown"]) ? @"●" :
@@ -945,8 +955,9 @@ static void WIInvalidatePill(NSString *bid) {
     return %orig(event);
 }
 
-// v1.2.49：大窗容器尺寸校准——展开转场时框架给真实内容尺寸，把 leading 单实例容器拉满
-// v1.2.51：消息 label 按真实卡尺寸摆位（y=28 上移，老板实锤 y=42 太靠下第二排被裁）
+// v1.2.52 根因修复（老板实锤"展开多大药丸就多宽"）：本回调收起方向也会带着尺寸再进
+// 一次，v1.2.51 无守卫盲目拉宽 → LEAD-SYNC 复位 32x32 执行了又被这里覆盖回全宽。
+// 修法：异步执行时按实时 mode 决定——大窗(3)拉宽+摆消息；否则一律复位 32x32+藏消息
 - (void)contentProviderWillTransitionToSize:(CGSize)size inContainerView:(id)containerView transitionCoordinator:(id)coordinator {
     %orig;
     NSString *bid = WIBidOf(self);
@@ -955,14 +966,21 @@ static void WIInvalidatePill(NSString *bid) {
     if (!v) return;
     CGSize s = size;
     dispatch_async(dispatch_get_main_queue(), ^{
-        CGRect f = v.frame;
-        f.size = s;
-        v.frame = f;
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
-        if (msgLb) {
-            msgLb.frame = CGRectMake(12, 28, s.width - 24, MAX(18, s.height - 34));
-            NSString *t = WILastMsg[bid] ?: @"";
-            if (![msgLb.text isEqualToString:t]) msgLb.text = t;
+        if (WILiveMode(self) == 3) {
+            CGRect f = v.frame;
+            f.size = s;
+            v.frame = f;
+            if (msgLb) {
+                msgLb.frame = CGRectMake(12, 28, s.width - 24, MAX(18, s.height - 34));
+                NSString *t = WILastMsg[bid] ?: @"";
+                if (![msgLb.text isEqualToString:t]) msgLb.text = t;
+            }
+        } else {
+            CGRect f = v.frame;
+            f.size = CGSizeMake(32, 32);
+            v.frame = f;
+            if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
         }
     });
 }
@@ -1292,7 +1310,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.51 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.52 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
