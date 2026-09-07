@@ -38,4 +38,16 @@ static void NIPEnsureAltListLoaded(void) {
     return [super init];
 }
 
+// Choicy 同款显式加载（CHPListController -specifiers 原样）：默认 specifiers 加载链在
+// iOS16 设置进程里不落 plist（实测页面全空），Choicy 显式指定 bundle 重新 load 一次。
+// _specifiers 不直访（v1.2.25 直访崩溃），KVC 按名落 ivar。
+- (NSArray *)specifiers {
+    NSArray *s = [super specifiers];
+    if (s.count == 0) {
+        s = [self loadSpecifiersFromPlistName:@"Root" target:self bundle:[NSBundle bundleForClass:[self class]]];
+        if (s.count) [self setValue:s forKey:@"specifiers"];
+    }
+    return s;
+}
+
 @end
