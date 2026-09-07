@@ -1434,112 +1434,11 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 %end
 
 // ---------- 捕获 SBSystemApertureViewController ----------
-// v1.2.62：副岛（小圆圈）长按禁用——老板要求只保留主岛（宽药丸）长按展开。
-// 元素归属判定：hitTest 命中链优先，胶囊留白区兜底按窗口几何 + 12pt 余量匹配
-static NSString *WIBidUnderLongPress(UIGestureRecognizer *gr) {
-    if (!gr || !gr.view || !gr.view.window) return nil;
-    UIWindow *win = gr.view.window;
-    CGPoint pt = [gr locationInView:win];
-    UIView *hit = [win hitTest:pt withEvent:nil];
-    for (UIView *a = hit; a; a = a.superview) {
-        for (NSString *bid in WIPillViews) if (WIPillViews[bid] == a) return bid;
-        for (NSString *bid in WILeadViews) if (WILeadViews[bid] == a) return bid;
-    }
-    for (NSString *bid in WIPillViews) {
-        UIView *c = WIPillViews[bid];
-        if (!c.window) continue;
-        CGRect f = CGRectInset([c convertRect:c.bounds toView:nil], -12, -12);
-        if (CGRectContainsPoint(f, pt)) return bid;
-    }
-    for (NSString *bid in WILeadViews) {
-        UIView *c = WILeadViews[bid];
-        if (!c.window) continue;
-        CGRect f = CGRectInset([c convertRect:c.bounds toView:nil], -12, -12);
-        if (CGRectContainsPoint(f, pt)) return bid;
-    }
-    // v1.2.67：胶囊留白更宽时（老板实测 PRESS bid=- 命中不到），补一层"父视图(框架胶囊段)
-    // 几何"兜底——我们的视图只是胶囊里的一小块，父视图才覆盖整个可点区域
-    for (NSString *bid in WIPillViews) {
-        UIView *c = WIPillViews[bid];
-        if (!c.window || !c.superview) continue;
-        CGRect f = CGRectInset([c.superview convertRect:c.superview.bounds toView:nil], -6, -6);
-        if (CGRectContainsPoint(f, pt)) return bid;
-    }
-    for (NSString *bid in WILeadViews) {
-        UIView *c = WILeadViews[bid];
-        if (!c.window || !c.superview) continue;
-        CGRect f = CGRectInset([c.superview convertRect:c.superview.bounds toView:nil], -6, -6);
-        if (CGRectContainsPoint(f, pt)) return bid;
-    }
-    return nil;
-}
-
-// v1.2.67：活动手势容器（框架 ivar）——双岛同容器场景用它收集全部候选，不取"第一个"
-static BOOL WIViewHasAncestor(UIView *v, UIView *anc) {
-    for (UIView *a = v; a; a = a.superview) if (a == anc) return YES;
-    return NO;
-}
-static UIView *WIActiveGestureContainer(id vc) {
-    if (!vc) return nil;
-    static Ivar iv = NULL;
-    if (!iv) iv = class_getInstanceVariable(object_getClass(vc), "_containerViewForActiveGesture");
-    return iv ? object_getIvar(vc, iv) : nil;
-}
-static NSArray<NSString *> *WICandidateBids(id vc, NSString *pressBid) {
-    UIView *cv = WIActiveGestureContainer(vc);
-    NSMutableArray *out = [NSMutableArray array];
-    if (pressBid) [out addObject:pressBid];
-    for (NSString *bid in WIPillViews) {
-        UIView *c = WIPillViews[bid];
-        if (c.window && WIViewHasAncestor(c, cv) && ![out containsObject:bid]) [out addObject:bid];
-    }
-    for (NSString *bid in WILeadViews) {
-        UIView *c = WILeadViews[bid];
-        if (c.window && WIViewHasAncestor(c, cv) && ![out containsObject:bid]) [out addObject:bid];
-    }
-    return out;
-}
-static NSString *WILastPressBid = nil;   // v1.2.67：按下时确认的元素（计时器回调复用以消歧义）
-
+// v1.2.68：v1.2.62~67 的"副岛长按禁用"整套机件全部删除——老板实测它把"打开 App 自动
+// 下岛"一起连坐干掉了（长按闸门所在的手势/计时器回调是元素交互的公共路径，禁一个动作
+// 会连坐点击链路）。长按行为恢复原生：主岛副岛都能长按展开。
 %hook SBSystemApertureViewController
 
-// v1.2.63：这里只留诊断打点不拦截——v1.2.62 实锤本方法管着整个"按下→抬起"手势
-// 生命周期（短按点击也走它），在这层吞掉副岛把短按跳转一起禁了（老板实测）
-- (void)_handleInteractionLongPress:(id)gesture {
-    @try {
-        UIGestureRecognizer *gr = gesture;
-        NSString *bid = WIBidUnderLongPress(gr);
-        // v1.2.67：记下按下时确认的元素供计时器回调复用（消"双岛同容器"归属歧义）；
-        // 手势结束/取消(>=3)即清，防残留污染下一轮
-        if (gr && gr.state >= 3) WILastPressBid = nil;
-        else if (bid) WILastPressBid = bid;
-        if (WIPrefLogging) WILog(@"PRESS bid=%@ state=%ld", bid ?: @"-", (long)(gr ? gr.state : -1));
-    } @catch (id e) {}
-    %orig;
-}
-
-// v1.2.63：副岛长按禁用改拦这里——长按计时器到期=纯长按确认时刻，短按（按下即抬起）
-// 永远到不了这，点击跳转天然不受影响。主岛判定=实时 liveMode==2，照常放行展开；
-// 非我们的元素（充电/录音等原生活动）一律放行
-- (void)_interactionLongPressTimerDidEnd:(id)timer {
-    @try {
-        // v1.2.67：v1.2.66 实锤主岛长按也被禁——双岛时容器归属取到了副岛(mode!=2)就吞。
-        // 改判据：候选里**只要有一个是主岛(mode==2) 就一律放行**（保守，绝不误杀主岛）；
-        // 只有全部候选都不是主岛（=确实按在副岛/小圆圈上）才吞
-        NSArray *cands = WICandidateBids(self, WILastPressBid);
-        BOOL hasMain = NO;
-        for (NSString *b in cands) {
-            id el = WIElements[b];
-            if (el && WILiveMode(el) == 2) hasMain = YES;
-        }
-        if (cands.count && !hasMain) {
-            WILog(@"LONGPRESS-GATE swallowed bids=%@ (all secondary)", cands);
-            return;
-        }
-        if (WIPrefLogging) WILog(@"LONGPRESS-GATE allowed bids=%@ (main present=%d)", cands, hasMain ? 1 : 0);
-    } @catch (id e) {}
-    %orig;
-}
 
 - (void)viewDidLoad {
     %orig;
@@ -1617,7 +1516,7 @@ static NSString *WILastPressBid = nil;   // v1.2.67：按下时确认的元素�
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.67 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.68 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
