@@ -520,7 +520,7 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
     [container addSubview:msgLb];
 
     // v1.2.54：右上角时间 label（大窗专用，药丸态隐藏；frame 由转场回调按真实卡宽钉右上）
-    UILabel *timeLb = [[UILabel alloc] initWithFrame:CGRectMake(254, 10, 94, 16)];
+    UILabel *timeLb = [[UILabel alloc] initWithFrame:CGRectMake(230, 10, 94, 16)];
     timeLb.textColor = [UIColor whiteColor];
     timeLb.alpha = 0.72;
     timeLb.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
@@ -532,9 +532,11 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
 }
 
 // v1.2.53：收起瞬时归位——老板定版不要"从大窗宽度慢慢缩回药丸"的渐缩过程。
-// v1.2.54 日志实锤：框架收缩靠连续转场驱动（209→200→…→37 递减），且胶囊动画在
-// 转场开始后才挂上，同步 removeAllAnimations 跑在它前面被后补 → 加延迟两轮补杀
-//（40ms 掐头/350ms 掐尾），框架动画一挂就被拆，视觉上直接秒变小药丸
+// v1.2.55 根因定位（老板"肯定是修改了的原因"点醒）：v1.2.48 以前 mode=3 返回 %orig
+// 从不碰 frame，收起秒变；接管宽屏后我们在转场回调里 dispatch_async 改容器 frame——
+// 每次异步落地都在框架本轮布局结束之后，框架发现内容尺寸又变 → 再发一轮转场，
+// 连锁反应 = 日志里 209→200→…→37 逐帧递减的"慢滑"。修法：回调在主线程时同步执行
+// frame 写入（与框架本轮布局同帧消化，不产生新转场），非主线程才转主队列
 static void WIKillChainAnimations(UIView *v) {
     for (UIView *u = v; u; u = u.superview) [u.layer removeAllAnimations];
 }
@@ -545,12 +547,10 @@ static void WISnapToPill(UIView *v) {
         v.frame = f;
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
         if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
+        UILabel *timeLb = (UILabel *)[v viewWithTag:104];
+        if (timeLb && !timeLb.hidden) timeLb.hidden = YES;
     }];
     WIKillChainAnimations(v);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40 * NSEC_PER_MSEC)),
-                   dispatch_get_main_queue(), ^{ if (v.window) WIKillChainAnimations(v); });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)),
-                   dispatch_get_main_queue(), ^{ if (v.window) WIKillChainAnimations(v); });
 }
 
 // v1.2.54：大窗右上角时间（老板定版：右侧不放计数，放当前消息时间）。
@@ -850,9 +850,9 @@ static void WIInvalidatePill(NSString *bid) {
                     UIImageView *iv = (UIImageView *)[lead viewWithTag:101];
                     UIView *dot = [lead viewWithTag:102];
                     if (exp) {
-                        // v1.2.52 老板定版：大窗图标往右一点（贴角落太死板）
-                        if (iv) iv.frame = CGRectMake(12, 8, 24, 24);
-                        if (dot) dot.frame = CGRectMake(19, 15, 10, 10);
+                        // v1.2.55 老板定版：大窗图标再往右一点（12→18）
+                        if (iv) iv.frame = CGRectMake(18, 8, 24, 24);
+                        if (dot) dot.frame = CGRectMake(25, 15, 10, 10);
                         if (msgLb) {
                             NSString *t = WILastMsg[bid] ?: @"";
                             if (![msgLb.text isEqualToString:t]) msgLb.text = t;
@@ -1010,9 +1010,10 @@ static void WIInvalidatePill(NSString *bid) {
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) return;
     CGSize s = size;
-    if (WIPrefLogging) WILog(@"TRANSITION size=%.0fx%.0f coord=%s live=%lld",
-                             s.width, s.height, object_getClassName(coordinator), WILiveMode(self));
-    dispatch_async(dispatch_get_main_queue(), ^{
+    if (WIPrefLogging) WILog(@"TRANSITION size=%.0fx%.0f coord=%s live=%lld main=%d",
+                             s.width, s.height, object_getClassName(coordinator), WILiveMode(self), [NSThread isMainThread] ? 1 : 0);
+    // v1.2.55：主线程同步执行（异步落地=框架布局后再改 → 连锁转场=慢滑根因）
+    void (^work)(void) = ^{
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
         if (WILiveMode(self) == 3) {
             CGRect f = v.frame;
@@ -1023,17 +1024,19 @@ static void WIInvalidatePill(NSString *bid) {
                 NSString *t = WILastMsg[bid] ?: @"";
                 if (![msgLb.text isEqualToString:t]) msgLb.text = t;
             }
-            // v1.2.54：时间 label 钉右上角（按真实卡宽）+ 刷新内容
+            // v1.2.54：时间 label 钉右上角（按真实卡宽）+ 刷新内容；v1.2.55 左移 20pt（老板定版）
             UILabel *timeLb = (UILabel *)[v viewWithTag:104];
             if (timeLb) {
-                timeLb.frame = CGRectMake(s.width - 106, 10, 94, 16);
+                timeLb.frame = CGRectMake(s.width - 126, 10, 94, 16);
                 NSString *ts = WITimeString(WILastMsgTime[bid]);
                 if (![timeLb.text isEqualToString:ts]) timeLb.text = ts;
             }
         } else {
-            WISnapToPill(v);   // v1.2.53：收起方向瞬时归位，不渐缩
+            WISnapToPill(v);   // 收起方向：立即回药丸尺寸
         }
-    });
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
 }
 
 // ---------- 抗抑制三件套（%new，抖音隐藏状态栏场景的关键） ----------
@@ -1361,7 +1364,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.54 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.55 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
