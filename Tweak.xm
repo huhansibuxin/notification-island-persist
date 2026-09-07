@@ -112,7 +112,10 @@ static NSMutableDictionary<NSString *, NSNumber *> *WICounts = nil;    // bid ->
 static NSMutableDictionary<NSString *, UIView *> *WIPillViews = nil;   // bid -> 药丸视图
 static NSMutableDictionary<NSString *, UIImage *> *WIIconCache = nil;  // bid -> 图标缓存
 static NSMutableDictionary<NSString *, NSNumber *> *WILastMode = nil;  // bid -> 我们元素最后的 layoutMode（2=药丸主岛 0=压缩副岛 3=大窗）
-static NSMutableDictionary<NSString *, NSMutableSet<NSNumber *> *> *WIModeSeen = nil; // v1.2.39 bid->{mode} 去重打点（确认副岛真实 mode 值）
+// v1.2.73：灵动岛卡片实测尺寸（71 real 探针实锤 407x112：黑卡=框架卡片，转场参数只报
+// 岛自身形态尺寸 37x37）。任何岛转场报大卡时更新；初值=实测值
+static CGFloat WICardWidth = 407.0;
+static CGFloat WICardHeight = 112.0;
 static BOOL WISBReady = NO;                                            // SB 启动稳定闸门
 static NSString *const kWIDelayKey = @"NotifIslandPersistDelay";       // 延迟秒数，默认 2.0（v1.2.8）
 
@@ -866,12 +869,6 @@ static void WIInvalidatePill(NSString *bid) {
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
-            // v1.2.39：mode 变化去重打点（确认副岛真实 mode 值）+ 事件驱动刷视图
-            if (!WIModeSeen[bid]) WIModeSeen[bid] = [NSMutableSet set];
-            if (![WIModeSeen[bid] containsObject:@(mode)]) {
-                [WIModeSeen[bid] addObject:@(mode)];
-                WILog(@"MODE bid=%@ mode=%lld reason=%lld", bid, mode, reason);
-            }
             NSNumber *old = WILastMode[bid];
             WILastMode[bid] = @(mode);
             if (!old || [old longLongValue] != mode) {
@@ -913,10 +910,6 @@ static void WIInvalidatePill(NSString *bid) {
                                 msgLb.hidden = NO;
                             }
                         }];
-                        // v1.2.59 诊断：内容源在位性（msgLen=0 即空卡实锤 storage/显示分层）
-                        if (WIPrefLogging) WILog(@"LEAD-EXP bid=%@ msgLen=%ld sender=%@ icon=%d",
-                                                 bid, (long)[WILastMsg[bid] length],
-                                                 WILastSender[bid] ?: @"-", iv.image != nil);
                     }
                 } else if (wasExp) {
                     // 从大窗退出（3→1/2/0）：容器复位 + label 藏回 + 药丸视图恢复
@@ -935,7 +928,6 @@ static void WIInvalidatePill(NSString *bid) {
                             if (msgLb) msgLb.hidden = YES;
                             WISnapToPill(lead, objc_getAssociatedObject(self, &kWITrailingKey));   // 瞬时归位+计数防跳
                         }];
-                        if (WIPrefLogging) WILog(@"LEAD-EXIT bid=%@ mode=%lld", bid, mode);
                     }
                 }
                 // 其余（mode 0/1/-1 且此前不在大窗）：一律不动——框架调度，勿扰
@@ -1001,7 +993,6 @@ static void WIInvalidatePill(NSString *bid) {
         v.clipsToBounds = YES;
         objc_setAssociatedObject(self, &kWILeadingKey, v, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         WIInstallLeadingContent(v, bid);
-        WILog(@"LEAD-CREATE bid=%@ self=%p", bid, self);   // v1.2.59 实例身份追踪
     }
     if (WILeadViews[bid] != v) WILeadViews[bid] = v;
     return v;
@@ -1089,7 +1080,6 @@ static void WIInvalidatePill(NSString *bid) {
 - (BOOL)_canShowWhileLocked {
     NSString *lsBid = WIBidOf(self);
     if (lsBid) {
-        if (WIPrefLogging) WILog(@"LOCK-GATE canShowWhileLocked bid=%@ ret=%d", lsBid, WIPrefShowOnLockscreen ? 1 : 0);
         return WIPrefShowOnLockscreen;
     }
     return %orig;
@@ -1123,12 +1113,7 @@ static void WIInvalidatePill(NSString *bid) {
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) return;
     CGSize s = size;
-    // v1.2.59 诊断：双岛展开乱排查——转场尺寸序列 + 归因 bid（对照 LEAD-EXP 判断内容/尺寸错位）
-    if (WIPrefLogging) WILog(@"TRANSITION bid=%@ size=%.0fx%.0f live=%lld leadOrigin=%.1f,%.1f",
-                             bid, s.width, s.height, WILiveMode(self), v.frame.origin.x, v.frame.origin.y);
-    // v1.2.55：主线程同步执行（异步落地=框架布局后再改 → 连锁转场=慢滑根因）
-    // v1.2.58：整体预钉（老板定版）：无动画直写，动画交给系统转场。同步写入 model 值
-    // 不变（v1.2.55 链式转场根因不回归）
+    // v1.2.55 主线程同步（异步=连锁转场慢滑根因）；v1.2.58 预钉：无动画直写 model 值
     void (^work)(void) = ^{
         [UIView performWithoutAnimation:^{
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
@@ -1139,6 +1124,10 @@ static void WIInvalidatePill(NSString *bid) {
         // 小岛/药丸/被压态最高仅 39（133x39、170x39、159x37、37x37），门槛取 100x60 余量充足
         BOOL bigCard = (s.width >= 100.0 && s.height >= 60.0);
         if (WILiveMode(self) == 3 && bigCard) {
+            // v1.2.73：卡片实测尺寸记录（71 real 探针实锤 407x112=黑卡真身）——副岛假展开
+            // 摆位要用卡尺寸，参数只报 37x37 不可信，任何岛报大卡时更新全局
+            WICardWidth = s.width;
+            WICardHeight = s.height;
             CGRect f = v.frame;
             f.size = s;
             // v1.2.67（老板定版"直接让容器原点不要变"）：展开时把容器原点一并钉死左上角。
@@ -1147,8 +1136,6 @@ static void WIInvalidatePill(NSString *bid) {
             // 这里只是给容器 frame 赋个值，没有子类、没有 layoutSubviews、没有兜底补偿
             f.origin = CGPointZero;
             v.frame = f;
-            if (WIPrefLogging && (s.height > 0)) WILog(@"LEAD-ORIGIN bid=%@ pinned origin=%.1f,%.1f size=%.0fx%.0f",
-                                                       bid, f.origin.x, f.origin.y, s.width, s.height);
             if (msgLb) {
                 // v1.2.56：消息下移让位发送人行（y 28→56），最多两排不变
                 // v1.2.57：x 12→18 与图标对齐（老板实机截图定版：消息太靠左不好看）
@@ -1187,15 +1174,27 @@ static void WIInvalidatePill(NSString *bid) {
                 tf.origin.y = sf.origin.y + (sf.size.height - tf.size.height) / 2.0;   // 跟发送人行走
                 tf.origin.x = (timeLb ? CGRectGetMaxX(timeLb.frame) : s.width - 32) - tf.size.width;  // 右缘跟时间对齐
                 tlb.frame = tf;
-                if (WIPrefLogging) WILog(@"CNT-MOVE bid=%@ superview=%s frame=%@",
-                                         bid, object_getClassName(tlb.superview),
-                                         NSStringFromCGRect(tlb.frame));
             }
+        } else if (WILiveMode(self) == 3) {
+            // v1.2.73 副岛假展开定版（老板拍板"位置摆成展开状态那种：左边图标 右上角计数"）。
+            // 卡实测 407x112（71 real 探针实锤：黑卡=框架卡片，参数只报 37x37）。
+            // 图标 (18,8) 与主岛展开一致（垂直居中=y40 撞摄像头，老板实锤"垂直居中是摄像头"）；
+            // 计数放右上角时间槽（cw-52,8，主岛时间实测该区可见，摄像头在卡中部）
+            UILabel *tlb = objc_getAssociatedObject(self, &kWITrailingKey);
+            WISnapToPill(v, tlb);
+            [UIView performWithoutAnimation:^{
+                CGRect f = v.frame;
+                f.origin = CGPointMake(14.0, 4.0);   // 图标在 v 内 (4,4) → 绝对 (18,8) 与主岛展开一致
+                v.frame = f;
+                if (tlb) {
+                    CGRect tf = tlb.frame;
+                    tf.origin.x = WICardWidth - 52.0;
+                    tf.origin.y = 8.0;
+                    tf.size = CGSizeMake(20.0, 32.0);
+                    tlb.frame = tf;
+                }
+            }];
         } else {
-            // v1.2.69：mode==3 但尺寸不是大卡=假展开（副岛专属）→ 记一笔再回药丸，便于验证
-            if (WIPrefLogging && WILiveMode(self) == 3)
-                WILog(@"SIZE-GATE bid=%@ fake-expand mode=3 but size=%.0fx%.0f -> snapToPill",
-                      bid, s.width, s.height);
             WISnapToPill(v, objc_getAssociatedObject(self, &kWITrailingKey));   // 收起方向：立即回药丸尺寸+计数防跳
         }
         }];   // v1.2.58 performWithoutAnimation 收口
@@ -1526,7 +1525,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIFetching   = [NSMutableSet set];
     WIFailedBIDs = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WIModeSeen   = [NSMutableDictionary dictionary];
     WIAvatarPath = [NSMutableDictionary dictionary];
     WILastMsg = [NSMutableDictionary dictionary];     // v1.2.49 大窗信息卡内容源
     WILastSender = [NSMutableDictionary dictionary];  // v1.2.56 发送人
@@ -1535,7 +1533,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.72 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.73 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
