@@ -1081,13 +1081,12 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     id r = %orig;
     @try {
         NSString *bid = WIStrSel(bulletin, @"sectionID");
-        NSString *bulletinID = WIStrSel(bulletin, @"bulletinID");
         // v1.2.28：微信发送人头像捕获——iOS16 BBBulletin 无 avatar 字段（runtime dump 实锤，
         // BBContact 只有 handle/displayName），头像走通知附件通道（BBAttachmentMetadata.URL，
         // 通知中心圆形头像同源）。这里读 primaryAttachment 的文件 URL 登记，取图时 A 路优先。
         // 注意：本回调在后台线程（v1.2.24 纪律），登记动作全部收口主线程。
+        // v1.2.48：bulletinID/ctx 两个取值随重复打点一并删除（只为已删日志服务的死变量）
         NSURL *attURL = nil; NSString *attType = nil;
-        id ctx = nil;
         @try {
             id pa = [bulletin valueForKey:@"primaryAttachment"];
             if (pa) {
@@ -1095,8 +1094,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
                 id u = [pa valueForKey:@"URL"];
                 if ([u isKindOfClass:[NSURL class]]) attURL = u;
             }
-            id c = [bulletin valueForKey:@"context"];
-            if ([c isKindOfClass:[NSDictionary class]]) ctx = c;
         } @catch (id e) {}
         // v1.2.24：_addBulletin 回调在后台线程——药丸全部状态字典收口主线程
         // （v1.2.19 跨线程裸读实锤会安全模式，同类隐患在此根除）。这里只入队不等待，
