@@ -54,6 +54,7 @@
 static BOOL WIPrefEnabled = YES; // 设置页全局（完整状态区在通知入口前，WILog 需要前置这两个 BOOL）
 static BOOL WIPrefLogging = NO;
 static BOOL WIPrefShowCount = YES;    // v1.2.36 药丸显示消息数量（默认开，关=只显示图标；v1.2.39 只管主岛，副岛永远无计数）
+static BOOL WIPrefShowOnLockscreen = YES; // v1.2.45 锁屏显示常驻（默认开=现状；关=锁屏不显示，给不需要的人）
 static dispatch_queue_t WILogQueue(void) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
@@ -678,6 +679,17 @@ static void WIFlushPendingPills(void) {
 // （日志 ALERT collapsed 全程零条），不是 alert 收起的通道，纯死代码。
 // alert 收起的上屏信号实际由 2s 兜底注册（被压等收起）+ UP flush 双保险承担。
 
+// v1.2.45：状态清理（不碰框架 assertion）——用户划掉/元素死亡场景共用。
+// 划掉=已处理，WICounts 一并清，下次通知从 1 重新累计。
+static void WICleanupPillState(NSString *bid) {
+    [WIAssertions removeObjectForKey:bid];
+    [WIElements removeObjectForKey:bid];
+    [WIPillViews removeObjectForKey:bid];
+    [WILastMode removeObjectForKey:bid];
+    [WICounts removeObjectForKey:bid];
+    WILog(@"CLEANED pill bid=%@", bid);
+}
+
 static void WIInvalidatePill(NSString *bid) {
     void (^work)(void) = ^{
         id assertion = WIAssertions[bid];
@@ -689,11 +701,7 @@ static void WIInvalidatePill(NSString *bid) {
                 ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(assertion, invSel, @"user opened app", changeReason);
             } @catch (id e) { WILog(@"invalidate exception: %@", e); }
         }
-        [WIAssertions removeObjectForKey:bid];
-        [WIElements removeObjectForKey:bid];
-        [WIPillViews removeObjectForKey:bid];
-        [WILastMode removeObjectForKey:bid];
-        [WICounts removeObjectForKey:bid];
+        WICleanupPillState(bid);
         WILog(@"INVALIDATED pill bid=%@", bid);
     };
     // v1.2.4：主线程同步执行——框架高频询问 suppression 时同一帧内状态即清零，天然防重复触发
@@ -746,6 +754,13 @@ static void WIInvalidatePill(NSString *bid) {
                 WILog(@"NATIVE-EL pill DOWN bid=%@", bid);
                 // v1.2.8（老板定档）：被压就不动它——alert 显示期（3-5s）结束后框架自然拉回，
                 // 不做任何强制上岛，避免打断通知显示。2s 兜底注册 + UP flush 已覆盖时序。
+            } else if (mode == 0 || mode == -1) {
+                // v1.2.45：用户在岛上手动划掉药丸 = DOWN 但非 alert 压制(reason!=4)。
+                // 旧版死 assertion 残留 → 下次通知 WIRegisterPill 见"已有"直接跳过，
+                // 永不常驻、要打开一次 App 才恢复（老板实锤 bug）。清全部状态，
+                // 下次通知重新注册；assertion 本体由框架废掉，我们只清自己的表。
+                WILog(@"DISMISSED pill bid=%@ mode=%lld reason=%lld", bid, mode, reason);
+                WICleanupPillState(bid);
             }
         } @catch (id e) {}
     });
@@ -806,6 +821,10 @@ static void WIInvalidatePill(NSString *bid) {
         lb = (UILabel *)WIBuildCountView(bid);
         objc_setAssociatedObject(self, &kWITrailingKey, lb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    // v1.2.45 自愈（老板实测 bug：数字会消失、锁屏后才回来）：走到本分支=当前判定主岛+开计数，
+    // 每帧强制 label 可见——显隐的唯一权威是 WIUpdatePillForMode（mode 切换事件驱动），
+    // 任何路径把 hidden 弄丢（视图重建/状态残留），下一帧布局（每秒几十次）立刻带回数字。
+    lb.hidden = NO;
     // v1.2.40 CPU 优化：本 getter 每帧布局被调（每秒几十次），文本没变就不 setText
     //（UILabel.text setter 内部有相等比较但仍走 ObjC 消息+字符串比较，重复设置纯浪费）
     NSString *t = ([bid isEqualToString:@"unknown"]) ? @"●" :
@@ -821,9 +840,9 @@ static void WIInvalidatePill(NSString *bid) {
     return %orig;
 }
 
-// 锁屏也显示（常驻）
+// 锁屏也显示（常驻）——v1.2.45：跟"锁屏显示常驻"开关（默认开=现状；关=锁屏不显示）
 - (BOOL)_canShowWhileLocked {
-    if (WIBidOf(self)) return YES;
+    if (WIBidOf(self)) return WIPrefShowOnLockscreen;
     return %orig;
 }
 
@@ -854,7 +873,8 @@ static void WIInvalidatePill(NSString *bid) {
 }
 %new
 - (BOOL)shouldSuppressElementWhileOnCoversheet {
-    return NO;
+    // v1.2.45：跟"锁屏显示常驻"开关——默认开=不抑制（现状）；关=锁屏 coversheet 一并压掉
+    return !WIPrefShowOnLockscreen;
 }
 %new
 - (BOOL)shouldSuppressElementWhilePresentingAppWithBundleId:(id)bid {
@@ -868,11 +888,32 @@ static void WIInvalidatePill(NSString *bid) {
 
 %end
 
-// ---------- 蹭车观察：任何 aperture 元素注册时看一眼死元素活没活 ----------
-// 老板实证：Wetype PiP 一"激活"，通话后死透的 QY 药丸立刻被框架直接带活（它什么都没做）。
-// v1.2.11 在此蹭车时拆+重注册死元素 → invalidate 的 transition 打断 PiP 录制（实机证伪）。
-// v1.2.12 改零动作：只排观察，绝不碰元素；另加探针记录 PiP 激活时框架的调用路径，
-// 为后续精准修复攒证据（APERTURE-REG/EVAL/LAYOUT/VC-DID-DISAPPEAR 打点）。
+// ---------- PiP 蹭车观察（已废弃） ----------
+// v1.2.11 拆+重注册死元素 → invalidate 的 transition 打断 PiP 录制（实机证伪）。
+// v1.2.12 改零动作只观察；v1.2.45 老板定档：PiP 不再观察，探针通道整体废弃。
+// ---------- v1.2.45：assertion 失效 hook（用户划掉药丸的第二保险通道） ----------
+// 用户在岛上滑动划掉常驻药丸时框架经此通道废 assertion（setLayoutMode 的 DISMISSED
+// 检测为主通道，这里兜底防框架走旁路）。反查是我们元素的 assertion 就清全部状态，
+// 否则死 assertion 残留 → 下次通知 WIRegisterPill 见"已有"跳过 → 永不常驻（老板实锤 bug）。
+%hook SAUIElementAssertion
+- (void)invalidateWithReason:(id)reason layoutModeChangeReason:(NSInteger)changeReason {
+    %orig;
+    // 回调线程不受控（框架可能任意线程调）——反查与清理全部收口主队列，
+    // 防与主线程的状态表读写相撞（v1.2.40 跨线程字典读写实锤过会崩）
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            for (NSString *bid in [WIAssertions allKeys]) {
+                if (WIAssertions[bid] == self) {
+                    WILog(@"ASSERT-INVALIDATED bid=%@ reason=%@", bid, reason);
+                    WICleanupPillState(bid);
+                    break;
+                }
+            }
+        } @catch (id e) {}
+    });
+}
+%end
+
 // ---------- 设置页状态（v1.2.35：jbroot 绝对路径直读 plist 文件，Choicy 同款） ----------
 // plist: <jbroot>/var/mobile/Library/Preferences/com.huhansibuxin.notificationislandpersist.plist
 //   enabled      总开关（默认 YES）
@@ -919,6 +960,9 @@ static void WIReadPrefs(void) {
         // v1.2.36：药丸样式开关（缺键默认开——历史行为）
         id sc = d[@"showCount"];
         WIPrefShowCount = sc ? [sc boolValue] : YES;
+        // v1.2.45：锁屏显示常驻（默认开=现状行为）
+        id sl = d[@"showOnLockscreen"];
+        WIPrefShowOnLockscreen = sl ? [sl boolValue] : YES;
         [WIPersistentBIDs removeAllObjects];
         // AltList 多选页把"开着开关的 App bid 数组"整体写进 enabledApps：
         // 键值一变（Darwin 通知触发重读）→ 白名单即时更新，选中即常驻、取消即不常驻
@@ -1100,5 +1144,5 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.44 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.45 loaded, springboard pid=%d ===", getpid());
 }
