@@ -557,13 +557,11 @@ static NSString *WITimeString(NSDate *t) {
 // 修死）。v1.2.53/54 的 removeAllAnimations/延迟补杀全部证伪拆除（老板定档：失败回调冗余删除）
 // v1.2.56：trailing 计数一并无动画钉回药丸尾段（紧贴 32 宽容器右侧）——修收起时计数
 // 从大窗右侧"跳"回左边的跳变（预置到目标位，框架再布局无 delta 即无动画）
-// v1.2.58：老板定版——转场内容变化保留动画，但用我们自己的超短时长（0.12s）：
-// 框架默认隐式动画时长偏长、与胶囊转场叠加=跳变/变扁感来源；performWithoutAnimation
-// 全杀又把"快而平滑"的手感杀掉了（老板原话："这个动画要保留啊 只是特别快"）
-static const CGFloat WITransDur = 0.12;
-
+// v1.2.58：老板定版（二次纠正）——不自己加动画。全部预钉：无动画直写 model 值
+//（与计数 v1.2.56 预钉同方案），视觉动画完全交给框架胶囊转场自带的那套（系统动画
+// 本来就快且正确）。自加短动画与系统转场叠加反而多余
 static void WISnapToPill(UIView *v, UILabel *tlb) {
-    [UIView animateWithDuration:WITransDur animations:^{
+    [UIView performWithoutAnimation:^{
         CGRect f = v.frame;
         f.size = CGSizeMake(32, 32);
         v.frame = f;
@@ -672,9 +670,8 @@ static void WIUpdatePillForMode(NSString *bid, long long mode) {
     BOOL showCnt = WIPrefShowCount && (mode == 2);
     if (lb) lb.hidden = !showCnt;
     // v1.2.44：与 WIBuildPillView 同步（50/62 带数字、26 只图标，基线总收 10pt）；图标随态居中
-    // v1.2.58：模式切换 26↔50 宽度/图标 x 3↔6 位置变化改走超短动画（原裸写入的隐式
-    // 长动画在框架转场期叠加=跳动；硬杀又没手感，老板定版"保留动画只是特别快"）
-    [UIView animateWithDuration:WITransDur animations:^{
+    // v1.2.58：预钉方案（老板定版）：无动画直写，动画交给系统转场
+    [UIView performWithoutAnimation:^{
         CGFloat w = showCnt ? 50.0 : 26.0;
         CGRect f = v.frame;
         UIImageView *iv = (UIImageView *)[v viewWithTag:101];
@@ -876,10 +873,8 @@ static void WIInvalidatePill(NSString *bid) {
                     UILabel *msgLb = (UILabel *)[lead viewWithTag:103];
                     UIImageView *iv = (UIImageView *)[lead viewWithTag:101];
                     UIView *dot = [lead viewWithTag:102];
-                    // v1.2.58：内容切换走超短动画——图标 (4,4)↔(18,8) 位置/label 显隐变化
-                    // 原隐式长动画在框架转场期叠加=展开侧图标跳变；硬杀没手感，
-                    // 老板定版"保留动画只是特别快"
-                    [UIView animateWithDuration:WITransDur animations:^{
+                    // v1.2.58：内容切换预钉（老板定版）：无动画直写，动画交给系统转场
+                    [UIView performWithoutAnimation:^{
                     if (exp) {
                         // v1.2.55 老板定版：大窗图标再往右一点（12→18）
                         if (iv) iv.frame = CGRectMake(18, 8, 24, 24);
