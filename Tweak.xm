@@ -53,8 +53,7 @@
 // v1.2.25：日志开关（设置页，默认关）——WILog 首行 gate，关时零格式化零落盘。
 static BOOL WIPrefEnabled = YES; // 设置页全局（完整状态区在通知入口前，WILog 需要前置这两个 BOOL）
 static BOOL WIPrefLogging = NO;
-static BOOL WIPrefShowCount = YES;    // v1.2.36 药丸显示消息数量（默认开，关=只显示图标）
-static BOOL WIPrefRoundedIcon = YES;  // v1.2.36 药丸 App 图标圆角（默认开，关=方角）
+static BOOL WIPrefShowCount = YES;    // v1.2.36 药丸显示消息数量（默认开，关=只显示图标；v1.2.39 只管主岛，副岛永远无计数）
 static dispatch_queue_t WILogQueue(void) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
@@ -97,7 +96,8 @@ static NSMutableDictionary<NSString *, id> *WIAssertions = nil;        // bid ->
 static NSMutableDictionary<NSString *, NSNumber *> *WICounts = nil;    // bid -> 未读计数
 static NSMutableDictionary<NSString *, UIView *> *WIPillViews = nil;   // bid -> 药丸视图
 static NSMutableDictionary<NSString *, UIImage *> *WIIconCache = nil;  // bid -> 图标缓存
-static NSMutableDictionary<NSString *, NSNumber *> *WILastMode = nil;  // bid -> 我们元素最后的 layoutMode（2=可见 0=被压）
+static NSMutableDictionary<NSString *, NSNumber *> *WILastMode = nil;  // bid -> 我们元素最后的 layoutMode（2=药丸主岛 0=压缩副岛 3=大窗）
+static NSMutableDictionary<NSString *, NSMutableSet<NSNumber *> *> *WIModeSeen = nil; // v1.2.39 bid->{mode} 去重打点（确认副岛真实 mode 值）
 static BOOL WISBReady = NO;                                            // SB 启动稳定闸门
 static NSString *const kWIDelayKey = @"NotifIslandPersistDelay";       // 延迟秒数，默认 2.0（v1.2.8）
 
@@ -464,7 +464,7 @@ static UIView *WIBuildIconView(NSString *bid) {
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(4, 4, 24, 24)];
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
-    iv.layer.cornerRadius = WIPrefRoundedIcon ? 5.5 : 0; // v1.2.36 常驻圆角开关（默认圆角，历史行为）
+    iv.clipsToBounds = YES; // v1.2.39：圆角默认行为撤掉（老板实测定档方角），开关已下线
     iv.clipsToBounds = YES;
     iv.tag = 101;
     [container addSubview:iv];
@@ -500,8 +500,9 @@ static UIView *WIBuildPillView(NSString *bid) {
     NSInteger count = [WICounts[bid] integerValue];
     if (count < 1) count = 1;
     NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
-    // v1.2.36：showCount 关 → 只留图标，宽度收窄（8 边距 + 20 图标 + 8 边距）
-    CGFloat w = WIPrefShowCount ? (60.0 + ([text length] > 2 ? 12.0 : 0.0)) : 36.0;
+    // v1.2.39：副岛（mode=0）永远无计数只留图标；主岛按 showCount 开关
+    BOOL showCnt = WIPrefShowCount && ([WILastMode[bid] integerValue] != 0);
+    CGFloat w = showCnt ? (60.0 + ([text length] > 2 ? 12.0 : 0.0)) : 36.0;
 
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 32)];
     container.backgroundColor = [UIColor blackColor];
@@ -514,7 +515,6 @@ static UIView *WIBuildPillView(NSString *bid) {
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(x, 6, 20, 20)];
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
-    iv.layer.cornerRadius = WIPrefRoundedIcon ? 5 : 0; // v1.2.36 常驻圆角开关
     iv.clipsToBounds = YES;
     iv.tag = 101;
     [container addSubview:iv];
@@ -529,7 +529,7 @@ static UIView *WIBuildPillView(NSString *bid) {
     }
     x += 26;
 
-    if (WIPrefShowCount) {
+    if (showCnt) {
         UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, w - x - 8, 32)];
         lb.textColor = [UIColor whiteColor];
         lb.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
@@ -546,6 +546,28 @@ static void WIUpdatePill(NSString *bid) {
     if (!v) return;
     UILabel *lb = (UILabel *)[v viewWithTag:99];
     if (lb) lb.text = [NSString stringWithFormat:@"%ld", (long)[WICounts[bid] integerValue]];
+}
+
+// v1.2.39 副岛规则（老板定档）：副岛（mode=0 压缩态）永远不显示计数只留图标，
+// 主岛（mode=2）按"显示消息数量"开关——事件驱动，setLayoutMode 切换时刷缓存视图
+static void WIUpdatePillForMode(NSString *bid, long long mode) {
+    UIView *v = WIPillViews[bid];
+    if (!v) return;
+    UILabel *lb = (UILabel *)[v viewWithTag:99];
+    BOOL showCnt = WIPrefShowCount && (mode != 0);
+    if (lb) lb.hidden = !showCnt;
+    CGFloat w = showCnt ? 60.0 : 36.0;
+    CGRect f = v.frame;
+    if (fabs(f.size.width - w) > 0.5) {
+        f.size.width = w;
+        v.frame = f;
+        if (lb && !lb.hidden) {
+            CGRect lf = lb.frame;
+            lf.origin.x = 34;
+            lf.size.width = w - 34 - 8;
+            lb.frame = lf;
+        }
+    }
 }
 
 // ---------- 前台 App 监听 ----------
@@ -673,7 +695,24 @@ static void WIInvalidatePill(NSString *bid) {
     @try {
         NSString *bid = WIBidOf(self);
         if (bid) {
+            // v1.2.39：mode 变化去重打点（确认副岛真实 mode 值）+ 事件驱动刷视图
+            if (!WIModeSeen[bid]) WIModeSeen[bid] = [NSMutableSet set];
+            if (![WIModeSeen[bid] containsObject:@(mode)]) {
+                [WIModeSeen[bid] addObject:@(mode)];
+                WILog(@"MODE bid=%@ mode=%lld reason=%lld", bid, mode, reason);
+            }
+            NSNumber *old = WILastMode[bid];
             WILastMode[bid] = @(mode);
+            if (!old || [old longLongValue] != mode) {
+                // 主岛(2)↔副岛(0)切换：主线程刷缓存视图（计数显隐/宽度收放）+ 清 trailing
+                // 关联缓存（框架下次要视图时按新 mode 重建），零轮询
+                void (^work)(void) = ^{
+                    WIUpdatePillForMode(bid, mode);
+                    objc_setAssociatedObject(self, &kWITrailingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                };
+                if ([NSThread isMainThread]) work();
+                else dispatch_async(dispatch_get_main_queue(), work);
+            }
             if (mode == 2 && reason == 1) {
                 WILog(@"NATIVE-EL pill UP bid=%@", bid);
                 WIFlushPendingPills();   // alert 收起/元素回归 → 待注册的常驻立刻上屏
@@ -721,11 +760,12 @@ static void WIInvalidatePill(NSString *bid) {
 // v1.2.37：占位必须是 UILabel（安全模式实锤：框架 _updateLabel:forLayoutMode: 对
 // trailing 段发 label 消息，普通 UIView 不认识选择器 → SIGABRT 三连崩）
 // v1.2.37：大窗（layoutMode=3）交还原生 %orig，同 leadingView
+// v1.2.39：副岛（mode=0）永远空占位——不管 showCount 开关，副岛都不显示计数
 - (id)trailingView {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;
     if ([WILastMode[bid] integerValue] == 3) return %orig; // 大窗交还原生
-    if (!WIPrefShowCount) {
+    if (!(WIPrefShowCount && [WILastMode[bid] integerValue] != 0)) {
         UILabel *empty = objc_getAssociatedObject(self, &kWITrailingKey);
         if (!empty) {
             empty = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 32)];
@@ -850,8 +890,6 @@ static void WIReadPrefs(void) {
         // v1.2.36：药丸样式开关（缺键默认开——历史行为）
         id sc = d[@"showCount"];
         WIPrefShowCount = sc ? [sc boolValue] : YES;
-        id ri = d[@"roundedIcon"];
-        WIPrefRoundedIcon = ri ? [ri boolValue] : YES;
         [WIPersistentBIDs removeAllObjects];
         // AltList 多选页把"开着开关的 App bid 数组"整体写进 enabledApps：
         // 键值一变（Darwin 通知触发重读）→ 白名单即时更新，选中即常驻、取消即不常驻
@@ -1023,9 +1061,10 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIFetching   = [NSMutableSet set];
     WIFailedBIDs = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
+    WIModeSeen   = [NSMutableDictionary dictionary];
     WIAvatarPath = [NSMutableDictionary dictionary];
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.38 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.39 loaded, springboard pid=%d ===", getpid());
 }
