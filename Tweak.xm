@@ -952,7 +952,7 @@ static void WIInvalidatePill(NSString *bid) {
         // v1.2.59 同 leadingView：外来实例探测
         if (!objc_getAssociatedObject(self, &kWIForeignKey)) {
             objc_setAssociatedObject(self, &kWIForeignKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            WILog(@"FOREIGN-PROVIDER minimalView self=%p class=%@", self, NSStringFromClass([self class]));
+            WILog(@"FOREIGN-PROVIDER minimalView self=%p class=%s", self, object_getClassName(self));
         }
         return %orig;
     }
@@ -976,7 +976,7 @@ static void WIInvalidatePill(NSString *bid) {
         // 这里 bid 为空 → %orig = 原生内容/空 = 卡片空白。每实例只打一条
         if (!objc_getAssociatedObject(self, &kWIForeignKey)) {
             objc_setAssociatedObject(self, &kWIForeignKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            WILog(@"FOREIGN-PROVIDER leadingView self=%p class=%@", self, NSStringFromClass([self class]));
+            WILog(@"FOREIGN-PROVIDER leadingView self=%p class=%s", self, object_getClassName(self));
         }
         return %orig;
     }
