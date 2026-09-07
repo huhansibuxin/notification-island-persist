@@ -1154,6 +1154,12 @@ static void WIInvalidatePill(NSString *bid) {
         if (WILiveMode(self) == 3) {
             CGRect f = v.frame;
             f.size = s;
+            // v1.2.65：双岛下移漂移的直接根治——展开时把容器原点一并钉死左上角。
+            // 药丸态容器是 32x32，框架会把它在更高的胶囊里垂直居中（origin.y>0）；
+            // 只改 size 不改 origin → 偏移值被留下来 → 我们锚顶的内容整包下沉
+            //（单岛框架会顺带归零所以看不出来，双岛不归零就露馅）。
+            // 这里钉死之后 v1.2.64 的补偿子类只在框架事后又挪动时才兜底（不再触发=零开销）
+            f.origin = CGPointZero;
             v.frame = f;
             if (msgLb) {
                 // v1.2.56：消息下移让位发送人行（y 28→56），最多两排不变
@@ -1610,7 +1616,7 @@ static NSString *WIBidOfActiveGestureContainer(id vc) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.64 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.65 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
