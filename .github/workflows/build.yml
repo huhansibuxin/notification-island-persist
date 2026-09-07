@@ -54,9 +54,12 @@ jobs:
       - name: Install libSandy
         run: |
           git clone --recurse-submodules https://github.com/roothide/libSandy.git ${{ runner.temp }}/libsandy
-          # 16.5 社区 SDK 缺 xpc/xpc.h，从 runner 自带 Xcode 的 iPhoneOS SDK 补进去再编
-          XCODE_SDK=$(ls -d /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS*.sdk | sort -V | tail -1)
-          cp -R "$XCODE_SDK/usr/include/xpc" ${{ runner.temp }}/theos/sdks/iPhoneOS16.5.sdk/usr/include/
+          # 16.5 社区 SDK 缺 xpc/xpc.h，补头文件再编 libSandy。
+          # 注意：不能用 iPhoneOS SDK 的 xpc 头——它把 xpc_connection_create_mach_service
+          # 标记为 __API_UNAVAILABLE(ios)，编译期直接报错；改用 macOS SDK 的同名头
+          # （未被标记 unavailable，运行时符号在 iOS 上真实存在，链接无问题）。
+          MACOS_SDK=$(ls -d /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX*.sdk | sort -V | tail -1)
+          cp -R "$MACOS_SDK/usr/include/xpc" ${{ runner.temp }}/theos/sdks/iPhoneOS16.5.sdk/usr/include/
           cd ${{ runner.temp }}/libsandy
           ./install_to_theos.sh
 
