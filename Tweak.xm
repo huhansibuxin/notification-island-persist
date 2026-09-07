@@ -256,6 +256,7 @@ static NSMutableDictionary<NSString *, NSString *> *WIAvatarPath = nil;
 // v1.2.49：大窗信息卡内容源（BBServer 入库时登记，主线程读写；不清账，下一条到来即覆盖）
 static NSMutableDictionary<NSString *, NSString *> *WILastMsg = nil;      // bid -> 最后一条消息内容
 static NSMutableDictionary<NSString *, NSDate *> *WILastMsgTime = nil;   // bid -> 最后一条消息到达时间
+static NSMutableDictionary<NSString *, NSString *> *WILastSender = nil;  // v1.2.56 bid -> 发送人（BBContent.title）
 
 // 把某个 UIImageView 登记到 bid 的槽位（主线程调用）
 static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
@@ -529,28 +530,17 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
     timeLb.hidden = YES;
     timeLb.tag = 104;
     [container addSubview:timeLb];
-}
 
-// v1.2.53：收起瞬时归位——老板定版不要"从大窗宽度慢慢缩回药丸"的渐缩过程。
-// v1.2.55 根因定位（老板"肯定是修改了的原因"点醒）：v1.2.48 以前 mode=3 返回 %orig
-// 从不碰 frame，收起秒变；接管宽屏后我们在转场回调里 dispatch_async 改容器 frame——
-// 每次异步落地都在框架本轮布局结束之后，框架发现内容尺寸又变 → 再发一轮转场，
-// 连锁反应 = 日志里 209→200→…→37 逐帧递减的"慢滑"。修法：回调在主线程时同步执行
-// frame 写入（与框架本轮布局同帧消化，不产生新转场），非主线程才转主队列
-static void WIKillChainAnimations(UIView *v) {
-    for (UIView *u = v; u; u = u.superview) [u.layer removeAllAnimations];
-}
-static void WISnapToPill(UIView *v) {
-    [UIView performWithoutAnimation:^{
-        CGRect f = v.frame;
-        f.size = CGSizeMake(32, 32);
-        v.frame = f;
-        UILabel *msgLb = (UILabel *)[v viewWithTag:103];
-        if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
-        UILabel *timeLb = (UILabel *)[v viewWithTag:104];
-        if (timeLb && !timeLb.hidden) timeLb.hidden = YES;
-    }];
-    WIKillChainAnimations(v);
+    // v1.2.56：发送人 label（老板定版：夹在图标和消息中间，消息下移让位）
+    UILabel *senderLb = [[UILabel alloc] initWithFrame:CGRectMake(12, 38, 336, 16)];
+    senderLb.textColor = [UIColor whiteColor];
+    senderLb.alpha = 0.92;
+    senderLb.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    senderLb.lineBreakMode = NSLineBreakByTruncatingTail;
+    senderLb.text = @"";
+    senderLb.hidden = YES;
+    senderLb.tag = 105;
+    [container addSubview:senderLb];
 }
 
 // v1.2.54：大窗右上角时间（老板定版：右侧不放计数，放当前消息时间）。
@@ -561,6 +551,30 @@ static NSString *WITimeString(NSDate *t) {
     static dispatch_once_t onceT;
     dispatch_once(&onceT, ^{ fmt = [[NSDateFormatter alloc] init]; fmt.dateFormat = @"HH:mm"; });
     return [fmt stringFromDate:t];
+}
+
+// v1.2.55：收起瞬时归位终版——同步 frame 复位（异步写入=连锁转场=慢滑，v1.2.55 已实锤
+// 修死）。v1.2.53/54 的 removeAllAnimations/延迟补杀全部证伪拆除（老板定档：失败回调冗余删除）
+// v1.2.56：trailing 计数一并无动画钉回药丸尾段（紧贴 32 宽容器右侧）——修收起时计数
+// 从大窗右侧"跳"回左边的跳变（预置到目标位，框架再布局无 delta 即无动画）
+static void WISnapToPill(UIView *v, UILabel *tlb) {
+    [UIView performWithoutAnimation:^{
+        CGRect f = v.frame;
+        f.size = CGSizeMake(32, 32);
+        v.frame = f;
+        UILabel *msgLb = (UILabel *)[v viewWithTag:103];
+        if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
+        UILabel *timeLb = (UILabel *)[v viewWithTag:104];
+        if (timeLb && !timeLb.hidden) timeLb.hidden = YES;
+        UILabel *senderLb = (UILabel *)[v viewWithTag:105];
+        if (senderLb && !senderLb.hidden) senderLb.hidden = YES;
+        if (tlb) {
+            CGRect tf = tlb.frame;
+            tf.origin.x = 32; tf.origin.y = 0;
+            tf.size.width = 20; tf.size.height = 32;
+            tlb.frame = tf;
+        }
+    }];
 }
 
 // trailing：未读计数（等宽数字，紧凑自适应）
@@ -858,6 +872,13 @@ static void WIInvalidatePill(NSString *bid) {
                             if (![msgLb.text isEqualToString:t]) msgLb.text = t;
                             if (msgLb.hidden) msgLb.hidden = NO;
                         }
+                        // v1.2.56：发送人点亮（图标和消息之间）
+                        UILabel *senderLb = (UILabel *)[lead viewWithTag:105];
+                        if (senderLb) {
+                            NSString *sn = WILastSender[bid] ?: @"";
+                            if (![senderLb.text isEqualToString:sn]) senderLb.text = sn;
+                            if (senderLb.hidden) senderLb.hidden = NO;
+                        }
                         // v1.2.54：右上角时间点亮（内容=当前消息时间）
                         UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
                         if (timeLb) {
@@ -870,7 +891,7 @@ static void WIInvalidatePill(NSString *bid) {
                         if (dot) dot.frame = CGRectMake(11, 11, 10, 10);
                         UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
                         if (timeLb && !timeLb.hidden) timeLb.hidden = YES;
-                        WISnapToPill(lead);   // v1.2.53：瞬时归位，不渐缩
+                        WISnapToPill(lead, objc_getAssociatedObject(self, &kWITrailingKey));   // 瞬时归位+计数防跳
                     }
                     if (WIPrefLogging) WILog(@"LEAD-SYNC bid=%@ mode=%lld", bid, mode);
                 }
@@ -1010,8 +1031,6 @@ static void WIInvalidatePill(NSString *bid) {
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) return;
     CGSize s = size;
-    if (WIPrefLogging) WILog(@"TRANSITION size=%.0fx%.0f coord=%s live=%lld main=%d",
-                             s.width, s.height, object_getClassName(coordinator), WILiveMode(self), [NSThread isMainThread] ? 1 : 0);
     // v1.2.55：主线程同步执行（异步落地=框架布局后再改 → 连锁转场=慢滑根因）
     void (^work)(void) = ^{
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
@@ -1020,9 +1039,16 @@ static void WIInvalidatePill(NSString *bid) {
             f.size = s;
             v.frame = f;
             if (msgLb) {
-                msgLb.frame = CGRectMake(12, 28, s.width - 24, MAX(18, s.height - 34));
+                // v1.2.56：消息下移让位发送人行（y 28→56），最多两排不变
+                msgLb.frame = CGRectMake(12, 56, s.width - 24, MAX(18, s.height - 62));
                 NSString *t = WILastMsg[bid] ?: @"";
                 if (![msgLb.text isEqualToString:t]) msgLb.text = t;
+            }
+            UILabel *senderLb = (UILabel *)[v viewWithTag:105];
+            if (senderLb) {
+                senderLb.frame = CGRectMake(12, 38, s.width - 24, 16);
+                NSString *sn = WILastSender[bid] ?: @"";
+                if (![senderLb.text isEqualToString:sn]) senderLb.text = sn;
             }
             // v1.2.54：时间 label 钉右上角（按真实卡宽）+ 刷新内容；v1.2.55 左移 20pt（老板定版）
             UILabel *timeLb = (UILabel *)[v viewWithTag:104];
@@ -1032,7 +1058,7 @@ static void WIInvalidatePill(NSString *bid) {
                 if (![timeLb.text isEqualToString:ts]) timeLb.text = ts;
             }
         } else {
-            WISnapToPill(v);   // 收起方向：立即回药丸尺寸
+            WISnapToPill(v, objc_getAssociatedObject(self, &kWITrailingKey));   // 收起方向：立即回药丸尺寸+计数防跳
         }
     };
     if ([NSThread isMainThread]) work();
@@ -1239,6 +1265,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         // v1.2.49：消息内容捕获——BBContent {title, subtitle, message}（dump 实锤），
         // 微信 title=发送人、message=正文；大窗信息卡下行显示用
         NSString *msgText = nil;
+        NSString *senderText = nil;   // v1.2.56：发送人（BBContent.title，微信=发送人昵称）
         @try {
             id pa = [bulletin valueForKey:@"primaryAttachment"];
             if (pa) {
@@ -1250,10 +1277,9 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
             if (content) {
                 id m = [content valueForKey:@"message"];
                 if ([m isKindOfClass:[NSString class]] && [m length]) msgText = m;
-                if (!msgText) {
-                    id t = [content valueForKey:@"title"];
-                    if ([t isKindOfClass:[NSString class]] && [t length]) msgText = t;
-                }
+                id t = [content valueForKey:@"title"];
+                if ([t isKindOfClass:[NSString class]] && [t length]) senderText = t;
+                if (!msgText && senderText) msgText = senderText;  // 无正文时标题兜底（原逻辑）
             }
         } @catch (id e) {}
         // v1.2.24：_addBulletin 回调在后台线程——药丸全部状态字典收口主线程
@@ -1264,6 +1290,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
             //（白名单外的 bulletin（shortcuts 等）此前每条都白打一行，日志刷屏）
             // v1.2.49：大窗信息卡内容源登记（每条覆盖，主线程写）
             if ([msgText length]) WILastMsg[bid] = msgText;
+            if ([senderText length]) WILastSender[bid] = senderText;   // v1.2.56 发送人
             WILastMsgTime[bid] = [NSDate date];
             if (WIPrefLogging) WILog(@"BULLETIN msg len=%ld bid=%@ first=%@",
                                      (long)[msgText length], bid,
@@ -1359,12 +1386,13 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIModeSeen   = [NSMutableDictionary dictionary];
     WIAvatarPath = [NSMutableDictionary dictionary];
     WILastMsg = [NSMutableDictionary dictionary];     // v1.2.49 大窗信息卡内容源
+    WILastSender = [NSMutableDictionary dictionary];  // v1.2.56 发送人
     WILeadViews = [NSMutableDictionary dictionary];   // v1.2.51 bid -> leading 容器登记（事件驱动同步用）
     WILastMsgTime = [NSMutableDictionary dictionary];
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.55 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.56 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
