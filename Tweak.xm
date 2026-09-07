@@ -38,6 +38,7 @@
 //   SSH 读： ssh root@192.168.3.156 'cat /rootfs/private/var/mobile/Library/Logs/NotifIslandPersist.log'
 
 #import <Foundation/Foundation.h>
+#import <dlfcn.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -780,30 +781,55 @@ static void WIInvalidatePill(NSString *bid) {
 // v1.2.11 在此蹭车时拆+重注册死元素 → invalidate 的 transition 打断 PiP 录制（实机证伪）。
 // v1.2.12 改零动作：只排观察，绝不碰元素；另加探针记录 PiP 激活时框架的调用路径，
 // 为后续精准修复攒证据（APERTURE-REG/EVAL/LAYOUT/VC-DID-DISAPPEAR 打点）。
-// ---------- 设置页状态（v1.2.28：纯静态 PLIST 设置页 + AltList 多选 App，无自建 bundle） ----------
-// plist: /var/mobile/Library/Preferences/com.huhansibuxin.notificationislandpersist.plist
+// ---------- 设置页状态（v1.2.35：jbroot 绝对路径直读 plist 文件，Choicy 同款） ----------
+// plist: <jbroot>/var/mobile/Library/Preferences/com.huhansibuxin.notificationislandpersist.plist
 //   enabled      总开关（默认 YES）
 //   logging      调试日志（默认 NO）
 //   enabledApps  常驻 App bid 数组（AltList ATLApplicationListMultiSelectionController 写入）；
 //                key 不存在（从未打开过选择页）时默认微信/QQ 常驻，key 一旦存在以数组为准
-#define WIPREFS_PATH       @"/var/mobile/Library/Preferences/com.huhansibuxin.notificationislandpersist.plist"
+// v1.2.28-34 踩坑史（读侧）：NSUserDefaults suiteName 在 roothide 隐根下读不到——
+// 设置进程（RootHidePatcher 处理过）把域文件写进 jbroot 随机串内部，SB 的 cfprefsd
+// suiteName 通道看的是 rootfs 层空域（实锤：jbroot 里 enabledApps 已存好，SB 仍报
+// not whitelisted）。Choicy 自己的 Tweak.c 也不用 suiteName，用 JBROOT_PATH 拼绝对
+// 路径直读文件——照抄。文件直读无 cfprefsd 缓存，Darwin 通知触发重读即热加载。
 #define WIPREFS_DOMAIN     @"com.huhansibuxin.notificationislandpersist"
 #define WIPREFS_NOTIFY     "com.huhansibuxin.notificationislandpersist.prefschanged"
 static NSMutableSet<NSString *> *WIPersistentBIDs = nil; // 白名单：允许常驻的 bid（WIPrefEnabled/WIPrefLogging 定义在文件头日志区）
 
+// 运行时定位 prefs plist：dladdr 自定位本 dylib 真实加载路径（<jbroot>/usr/lib/TweakInject/…）
+// 掐出越狱根，Relaxin 重启随机串自动适配（v1.2.33 prefs bundle 已用同款逻辑实测可用）；
+// 掐不出来兜底 /var/jb 符号链接。绝不硬编码 jbroot 系路径。
+static NSString *WIJbrootPrefsPath(void) {
+    static NSString *path = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *jbroot = nil;
+        Dl_info info;
+        if (dladdr((void *)&WIJbrootPrefsPath, &info) && info.dli_fname) {
+            NSString *selfPath = [NSString stringWithUTF8String:info.dli_fname];
+            NSRange r = [selfPath rangeOfString:@"/usr/lib/TweakInject/"];
+            if (r.location != NSNotFound) jbroot = [selfPath substringToIndex:r.location];
+        }
+        if (!jbroot) jbroot = @"/var/jb"; // 兜底符号链接（rootless 直通，roothide 兼容 shim）
+        path = [jbroot stringByAppendingFormat:@"/var/mobile/Library/Preferences/%@.plist", WIPREFS_DOMAIN];
+        WILog(@"PREFS path resolved: %@", path);
+    });
+    return path;
+}
+
 static void WIReadPrefs(void) {
     @try {
-        // v1.2.28：静态 PLIST 的开关经 Preferences→cfprefsd 写入，直读文件可能滞后；
-        // 改走 NSUserDefaults suite（cfprefsd 权威源）+Darwin 通知热加载，语义与旧版一致
-        NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:WIPREFS_DOMAIN];
-        id en = [ud objectForKey:@"enabled"];
+        // v1.2.35：直读 jbroot 内 plist 文件（设置侧 AltList/开关经 cfprefsd 落盘后此文件即权威）
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:WIJbrootPrefsPath()];
+        id en = d[@"enabled"];
         WIPrefEnabled = en ? [en boolValue] : YES;
-        id lg = [ud objectForKey:@"logging"];
+        id lg = d[@"logging"];
         WIPrefLogging = lg ? [lg boolValue] : NO;
         [WIPersistentBIDs removeAllObjects];
-        // v1.2.28：AltList 多选页把"开着开关的 App bid 数组"整体写进 enabledApps
-        NSArray *apps = [ud arrayForKey:@"enabledApps"];
-        if (apps.count) {
+        // AltList 多选页把"开着开关的 App bid 数组"整体写进 enabledApps：
+        // 键值一变（Darwin 通知触发重读）→ 白名单即时更新，选中即常驻、取消即不常驻
+        NSArray *apps = d[@"enabledApps"];
+        if ([apps isKindOfClass:[NSArray class]] && apps.count) {
             for (NSString *b in apps) {
                 if ([b isKindOfClass:[NSString class]] && b.length) [WIPersistentBIDs addObject:b];
             }
@@ -983,11 +1009,11 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIFailedBIDs = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
     WIAvatarPath = [NSMutableDictionary dictionary];
-    // v1.2.25：设置页状态装载 + Darwin 通知热加载（plist 直读不走 cfprefsd，改开关即时生效）
+    // v1.2.35：设置页状态装载（jbroot 直读 plist）+ Darwin 通知热加载（键值变化→重读→白名单即时更新）
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                                     WIPrefsChangedCB, CFSTR(WIPREFS_NOTIFY), NULL,
                                     CFNotificationSuspensionBehaviorDeliverImmediately);
-    WILog(@"=== NotificationIslandPersist v1.2.27 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.35 loaded, springboard pid=%d ===", getpid());
 }
