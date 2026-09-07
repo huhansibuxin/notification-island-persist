@@ -15,3 +15,7 @@ include $(THEOS_MAKE_PATH)/bundle.mk
 internal-stage::
 	$(ECHO_NOTHING)mkdir -p $(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences$(ECHO_END)
 	$(ECHO_NOTHING)cp entry.plist $(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences/NotificationIslandPersistPrefs.plist$(ECHO_END)
+# v1.2.25 修复：roothide 设备上设置 App 加载 prefs bundle 需要 .jbroot 标记做 jbroot 路径映射，
+# 缺它入口整个不显示（实测：SystemBox/CPUthermal/DaemonDisabler 的 bundle 全带，我们没带→设置里没有入口）。
+# rootless 设备上该符号链接无意义但也无害，两个 scheme 统一打上，CI 一份 layout 通吃。
+	$(ECHO_NOTHING)mkdir -p $(THEOS_STAGING_DIR)/Library/PreferenceBundles/NotificationIslandPersistPrefs.bundle && ln -sf / $(THEOS_STAGING_DIR)/Library/PreferenceBundles/NotificationIslandPersistPrefs.bundle/.jbroot$(ECHO_END)
