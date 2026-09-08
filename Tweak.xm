@@ -902,9 +902,10 @@ static UIImageView *WILandIconView = nil;   // 24x24 App 图标（唯一内容�
 static UIView *WILandDotView = nil;         // 图标未到位时的蓝点占位（tag=102，复用自动隐藏机制）
 static NSString *WILandSlotBid = nil;       // 图标槽位登记在哪个 bid 名下（换 bid 要摘旧槽）
 // 横屏岛落点（横屏坐标系）：右缘留白 151pt、顶部留白 11pt（与竖屏副岛同款留白）。
-// 实测偏差只调这两个常量（日志 LAND show frame= 会打出最终落点）。
-static const CGFloat WILandRightInset = 151.0;
-static const CGFloat WILandTopInset   = 11.0;
+// v1.2.79：改成设置页数字项可调（老板定版"不用滑块直接设数字"）——landscapeRightInset /
+// landscapeTopInset，注销生效；此处是缺省值（没设置过时的兜底）。
+static CGFloat WILandRightInset = 151.0;
+static CGFloat WILandTopInset   = 11.0;
 // 竖屏副岛位置，存【物理固定坐标系】（UIScreen.fixedCoordinateSpace，永随屏幕物理朝向，
 // 不随界面方向变）。v1.2.76 根因修复：旧版存的是"竖屏 window 坐标系"的值，横屏下 window
 // 坐标系已轴互换(390x844→844x390)，拿旧坐标设 frame → 每次重排都算出不同物理点 = 老板实锤
@@ -1531,6 +1532,11 @@ static void WIReadPrefs(void) {
         // v1.2.75：横屏常驻副岛（默认开=横屏补一个只带图标的小岛；关=横屏什么都不显示）
         id lsc = d[@"showInLandscape"];
         WIPrefShowInLandscape = lsc ? [lsc boolValue] : YES;
+        // v1.2.79：横屏岛落点数字微调（老板定版）——右缘留白/顶部留白，空/非法值用默认
+        id lri = d[@"landscapeRightInset"];
+        if ([lri isKindOfClass:[NSString class]] && [lri length] && [lri floatValue] > 0.0) WILandRightInset = [lri floatValue];
+        id lti = d[@"landscapeTopInset"];
+        if ([lti isKindOfClass:[NSString class]] && [lti length]) WILandTopInset = [lti floatValue];
         [WIPersistentBIDs removeAllObjects];
         // AltList 多选页把"开着开关的 App bid 数组"整体写进 enabledApps：
         // 键值一变（Darwin 通知触发重读）→ 白名单即时更新，选中即常驻、取消即不常驻
@@ -1800,8 +1806,8 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.78 loaded, springboard pid=%d ===", getpid());
-    WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d logging=%d whitelist=%lu",
+    WILog(@"=== NotificationIslandPersist v1.2.79 loaded, springboard pid=%d ===", getpid());
+    WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landRightInset=%.1f landTopInset=%.1f logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
-          WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
+          WILandRightInset, WILandTopInset, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }

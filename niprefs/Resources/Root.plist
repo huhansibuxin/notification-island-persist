@@ -121,6 +121,42 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>横屏小岛位置微调</string>
+			<key>footerText</key>
+			<string>横屏小岛落不到正确位置时手动填数字：距右缘 = 图标中心到屏幕右缘的距离（默认 151），距顶部 = 图标中心到屏幕顶部的距离（默认 11）。数字越小越靠右上。改完注销生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>label</key>
+			<string>距右缘（默认 151）</string>
+			<key>key</key>
+			<string>landscapeRightInset</string>
+			<key>default</key>
+			<string>151</string>
+			<key>keyboard</key>
+			<string>NumbersAndPunctuation</string>
+			<key>defaults</key>
+			<string>com.huhansibuxin.notificationislandpersist</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>label</key>
+			<string>距顶部（默认 11）</string>
+			<key>key</key>
+			<string>landscapeTopInset</string>
+			<key>default</key>
+			<string>11</string>
+			<key>keyboard</key>
+			<string>NumbersAndPunctuation</string>
+			<key>defaults</key>
+			<string>com.huhansibuxin.notificationislandpersist</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>功能说明</string>
 			<key>footerText</key>
 			<string>通知在原生灵动岛显示结束后续命为常驻小药丸（左 App 图标 + 右未读计数），点击跳对应 App，打开 App 自动下屏。横屏时系统不渲染原生常驻岛，插件会在灵动岛原位补一个只带 App 图标的小岛（位置与竖屏副岛一致、图标跟随横屏方向，点击同样跳 App 并下屏）；关闭"横屏常驻小岛"则横屏不显示任何东西。修改后注销生效。</string>
