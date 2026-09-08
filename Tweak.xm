@@ -901,6 +901,10 @@ static UIView *WILandCapsule = nil;         // 37x37 黑底圆胶囊（副岛小
 static UIImageView *WILandIconView = nil;   // 24x24 App 图标（唯一内容）
 static UIView *WILandDotView = nil;         // 图标未到位时的蓝点占位（tag=102，复用自动隐藏机制）
 static NSString *WILandSlotBid = nil;       // 图标槽位登记在哪个 bid 名下（换 bid 要摘旧槽）
+// 横屏岛落点（横屏坐标系）：右缘留白 151pt、顶部留白 11pt（与竖屏副岛同款留白）。
+// 实测偏差只调这两个常量（日志 LAND show frame= 会打出最终落点）。
+static const CGFloat WILandRightInset = 151.0;
+static const CGFloat WILandTopInset   = 11.0;
 // 竖屏副岛位置，存【物理固定坐标系】（UIScreen.fixedCoordinateSpace，永随屏幕物理朝向，
 // 不随界面方向变）。v1.2.76 根因修复：旧版存的是"竖屏 window 坐标系"的值，横屏下 window
 // 坐标系已轴互换(390x844→844x390)，拿旧坐标设 frame → 每次重排都算出不同物理点 = 老板实锤
@@ -1015,25 +1019,6 @@ static void WILandEnsureWindow(void) {
     WILog(@"LAND window created scene=%@", NSStringFromClass([w.windowScene class]));
 }
 
-// 横屏副岛的位置（老板实锤：横屏转场瞬间系统会渲染一下副岛然后马上隐藏 → 那一下能抓到）。
-// 存的是【当前屏幕坐标系】（convertRect:toView:nil）——横屏时 window frame 就是横屏坐标系
-//（v1.2.76 左下角落点反推实锤），直接用，不做 fixed 转换（转换会把顶部右边搬到左边缘）。
-static CGRect WIMinimalScreenFrame = {{0,0},{0,0}};
-
-// 只在横屏抓副岛闪现那一下的坐标（竖屏副岛坐标对横屏无意义，不抓防污染）。
-// 尺寸做合理性校验，防转场动画中间态（缩到 0/半截）把缓存冲掉。
-static void WICaptureMinimalFrame(NSString *bid) {
-    if (!WIIsLandscapeNow()) return;
-    UIView *pill = WIPillViews[bid];
-    if (!pill || !pill.window || !pill.superview) return;
-    CGRect r = [pill.superview convertRect:pill.frame toView:nil];
-    if (r.size.width < 20.0 || r.size.height < 20.0) return;
-    CGRect old = WIMinimalScreenFrame;
-    if (fabs(r.origin.x - old.origin.x) < 0.5 && fabs(r.origin.y - old.origin.y) < 0.5 &&
-        fabs(r.size.width - old.size.width) < 0.5 && fabs(r.size.height - old.size.height) < 0.5) return;
-    WIMinimalScreenFrame = r;
-    WILog(@"MINIMAL-FRAME bid=%@ rect=%@", bid, NSStringFromCGRect(r));
-}
 
 static void WIUpdateLandscapeIsland(void) {
     if (![NSThread isMainThread]) {
@@ -1047,19 +1032,16 @@ static void WIUpdateLandscapeIsland(void) {
         if (!bid) { WILandHide(); return; }
         WILandEnsureWindow();
         WILandBid = bid;
-        // 位置（v1.2.77 老板定版）：横屏岛贴顶部【右侧】= 原生副岛(minimal)的位置。
-        // 首选：横屏转场瞬间系统渲染副岛闪现时抓到的真实坐标（WICaptureMinimalFrame）；
-        // 兜底：竖屏副岛同款右侧留白 151pt（副岛右缘距屏幕右缘，430 宽屏：中心 261、右缘 279）。
-        // 宽度取固定坐标系的物理高（恒定值，转场中 UIScreen.bounds 还没翻转也算得准）→
-        // 转场任何阶段重算都是同一个值，不会跳。y=11 与竖屏副岛同高（状态栏下方）。
-        // 注：window frame 坐标空间是 interface-oriented（横屏坐标系），v1.2.76 左下角落点
-        // 反推实锤，直接用横屏坐标定义目标点即可。
-        CGRect fr = WIMinimalScreenFrame;
-        if (fr.size.width < 20.0 || fr.size.height < 20.0) {
-            CGFloat landW = [UIScreen mainScreen].fixedCoordinateSpace.bounds.size.height;
-            fr = CGRectMake(floor(landW - 151.0 - 37.0), 11.0, 37.0, 37.0);
-        }
-        WILandWindow.frame = CGRectMake(CGRectGetMinX(fr), CGRectGetMinY(fr), 37.0, 37.0);
+        // 位置（v1.2.78 定版）：横屏岛贴顶部【右侧】= 原生副岛(minimal)的位置。
+        // ⚠️ 抓帧路径已判死删除（SSH 日志实锤 2026-09-08）：横屏转场那一下抓到的
+        // rect={{191~302, 4.8~99.3},{32,26}} 三次切换三次不同值——①尺寸 32x26 是药丸内部
+        // 子视图不是副岛位；②全是转场动画中间态；③是竖屏坐标系的值（pill 所在窗口不随方向
+        // 翻转），与自建 window 的横屏坐标系不是一套 → 拿它定位必错，数据源不可用。
+        // 改为横屏坐标固定目标点：距屏幕右缘 151pt（与竖屏副岛右缘留白同款），y=11 状态栏下方。
+        // 宽度取固定坐标系物理高（恒定 932，转场中 UIScreen.bounds 还没翻转也算得准）→
+        // 转场任何阶段重算都是同一个值，不会跳。偏差调 WILandRightInset 一个常量即可。
+        CGFloat landW = [UIScreen mainScreen].fixedCoordinateSpace.bounds.size.height;
+        WILandWindow.frame = CGRectMake(floor(landW - WILandRightInset - 37.0), WILandTopInset, 37.0, 37.0);
         WILandCapsule.bounds = CGRectMake(0, 0, 37.0, 37.0);
         WILandCapsule.center = CGPointMake(18.5, 18.5);
         long long o = WIFrontOrientation();
@@ -1123,14 +1105,6 @@ static void WIUpdateLandscapeIsland(void) {
                 BOOL wasExp = (old && [old longLongValue] == 3);
                 BOOL exp = (mode == 3);
                 if (mode == 1 || mode == 2) WIUpdatePillForMode(bid, mode);
-                // v1.2.77：副岛态(mode=1)抓一次药丸的屏幕坐标——横屏转场瞬间系统会渲染一下
-                // 副岛然后马上隐藏（老板实锤），那一下抓到的就是横屏原生 minimal 的真实位置，
-                // 横屏岛直接用（函数内自带横屏守卫：竖屏不抓防污染；0.4s 后补抓一次防没布完）
-                if (mode == 1) {
-                    WICaptureMinimalFrame(bid);
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
-                                   dispatch_get_main_queue(), ^{ WICaptureMinimalFrame(bid); });
-                }
                 UIView *lead = WILeadViews[bid];
                 UIView *pill = WIPillViews[bid];
                 if (exp) {
@@ -1826,7 +1800,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.77 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.78 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
           WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
