@@ -901,11 +901,16 @@ static UIView *WILandCapsule = nil;         // 37x37 黑底圆胶囊（副岛小
 static UIImageView *WILandIconView = nil;   // 24x24 App 图标（唯一内容）
 static UIView *WILandDotView = nil;         // 图标未到位时的蓝点占位（tag=102，复用自动隐藏机制）
 static NSString *WILandSlotBid = nil;       // 图标槽位登记在哪个 bid 名下（换 bid 要摘旧槽）
-// 横屏岛落点（横屏坐标系）：右缘留白 151pt、顶部留白 11pt（与竖屏副岛同款留白）。
-// v1.2.79：改成设置页数字项可调（老板定版"不用滑块直接设数字"）——landscapeRightInset /
-// landscapeTopInset，注销生效；此处是缺省值（没设置过时的兜底）。
-static CGFloat WILandRightInset = 151.0;
-static CGFloat WILandTopInset   = 11.0;
+// ⭐ v1.2.82 横屏岛落点 = 【物理面板坐标】（彻底消灭 fo3/fo4 分支与坐标系乱象）：
+//   实证链：v1.2.77 center={247,22} → 物理正好落摄像头挖孔上被挡半截（挖孔区 x≈152~278）
+//   → NIP 的 window（挂 SBSystemApertureWindowScene）坐标系【恒 = 竖屏物理面板 430x932、
+//   原点左上、横屏不旋转】，center 设 (x,y) 即物理 (x,y)，fo3/fo4 共用同一位置。
+//   v1.2.80 公式方向本对（老板实测 921/382→左上角 ✓）但把 landscapeTopInset 当"距右"、
+//   landscapeRightInset 当"距底"用（语义与名字拧 180°）；v1.2.81 又改反 cx → 同一坐标
+//   位置漂移 = "乱"根因。现在直接物理坐标，数字 = 竖幅截图逻辑坐标 /3 直读。
+// 默认值 (318, 30) = 老板绿圈 IMG_5926 实测正确位（横屏挖孔右侧、原生 minimal 副岛位）。
+static CGFloat WILandX = 318.0;   // 图标中心距屏幕物理左缘（0~430，向右，竖屏面板 x 轴）
+static CGFloat WILandY = 30.0;    // 图标中心距屏幕物理顶缘（0~932，向下，竖屏面板 y 轴）
 // 竖屏副岛位置，存【物理固定坐标系】（UIScreen.fixedCoordinateSpace，永随屏幕物理朝向，
 // 不随界面方向变）。v1.2.76 根因修复：旧版存的是"竖屏 window 坐标系"的值，横屏下 window
 // 坐标系已轴互换(390x844→844x390)，拿旧坐标设 frame → 每次重排都算出不同物理点 = 老板实锤
@@ -1033,33 +1038,23 @@ static void WIUpdateLandscapeIsland(void) {
         if (!bid) { WILandHide(); return; }
         WILandEnsureWindow();
         WILandBid = bid;
-        // 位置（v1.2.81 实测校准）：自建 window 的坐标系【恒为竖屏物理面板 430x932，永不随
-        // 界面旋转】（SOISM 铁律"自建 window 永不自转"——胶囊 transform 转了，位置也必须用
-        // 面板坐标算！）。v1.2.78/79 拿横屏宽 932 当分母算 x=744~895 → 全部甩出 430 宽面板外
-        // = 图标不上屏实锤。v1.2.80 照搬 SOISM 公式方向仍反（老板实机 151/11 落右下角）。
-        // ⭐ v1.2.81 老板三组实测数据实锤 fo3 真实映射（面板 x=430端=视觉下、y=932端=视觉右）：
-        //   视觉上下 = 面板 x 轴（视觉顶 = 面板 x=0 端）→ cx = 距顶部
-        //   视觉左右 = 面板 y 轴（视觉右 = 面板 y=932 端）→ cy = 932 - 距右缘
-        //   fo4 为镜像（视觉顶 = 面板 x=430 端 / 视觉右 = 面板 y=0 端，未实测、按对称推）。
-        // 设置页语义（直观）：距顶部/距右缘 = 横屏画面里图标中心到视觉顶缘/右缘的距离。
+        // ⭐ v1.2.82 落点 = 物理面板坐标直接设（无 fo 分支）：
+        //   NIP window（aperture scene）坐标系恒 = 竖屏物理面板 430x932、原点左上、横屏不旋转
+        //   （v1.2.77 center{247,22} 落摄像头挖孔实证）。center=(WILandX, WILandY) 即物理位置，
+        //   fo3/fo4 共用 → 翻转手机图标恒贴同一点（与原生岛贴挖孔同行为），永不乱跳。
+        //   对比 SOISM：它挂 SBWindowScene 系随界面转的窗口才需要 fo3/fo4 镜像双支公式；
+        //   我们 aperture scene 窗口不转，照抄 SOISM 公式反而错（v1.2.80/81 反复踩坑）。
         // 布局铁律：transform 下不用 frame setter → window 用 bounds+center 显式赋值。
-        CGSize fp = [UIScreen mainScreen].fixedCoordinateSpace.bounds.size;   // 恒 430x932
-        long long o = WIFrontOrientation();
-        CGFloat cx, cy;
-        if (o == 4) {
-            cx = fp.width - WILandTopInset;
-            cy = WILandRightInset;
-        } else {
-            cx = WILandTopInset;
-            cy = fp.height - WILandRightInset;
-        }
-        // 防冲出面板（调数字手滑也不消失）
-        cx = MIN(MAX(cx, 18.5), fp.width - 18.5);
-        cy = MIN(MAX(cy, 18.5), fp.height - 18.5);
+        CGFloat cx = WILandX;
+        CGFloat cy = WILandY;
+        // clamp 防冲出物理面板（调数字手滑也不消失）
+        cx = MIN(MAX(cx, 18.5), 430.0 - 18.5);
+        cy = MIN(MAX(cy, 932.0 - 18.5));
         WILandWindow.bounds = CGRectMake(0, 0, 37.0, 37.0);
         WILandWindow.center = CGPointMake(cx, cy);
         WILandCapsule.bounds = CGRectMake(0, 0, 37.0, 37.0);
         WILandCapsule.center = CGPointMake(18.5, 18.5);
+        long long o = WIFrontOrientation();
         WILandCapsule.transform = CGAffineTransformMakeRotation((o == 3) ? M_PI_2 : (o == 4) ? -M_PI_2 : 0.0);
         // 图标：只读缓存（主线程零 IO）；换 bid 时把旧槽位摘掉，防止别的 App 图标刷到本视图
         if (WILandSlotBid && ![WILandSlotBid isEqualToString:bid]) {
@@ -1546,11 +1541,18 @@ static void WIReadPrefs(void) {
         // v1.2.75：横屏常驻副岛（默认开=横屏补一个只带图标的小岛；关=横屏什么都不显示）
         id lsc = d[@"showInLandscape"];
         WIPrefShowInLandscape = lsc ? [lsc boolValue] : YES;
-        // v1.2.79：横屏岛落点数字微调（老板定版）——右缘留白/顶部留白，空/非法值用默认
-        id lri = d[@"landscapeRightInset"];
-        if ([lri isKindOfClass:[NSString class]] && [lri length] && [lri floatValue] > 0.0) WILandRightInset = [lri floatValue];
-        id lti = d[@"landscapeTopInset"];
-        if ([lti isKindOfClass:[NSString class]] && [lti length]) WILandTopInset = [lti floatValue];
+        // v1.2.82：横屏岛落点 = 物理面板坐标（数字=竖幅截图逻辑坐标 /3 直读；v1.2.79 的
+        // landscapeRightInset/TopInset 语义与公式拧 180° 已废弃，换 landscapeX/Y 直观语义）
+        id lx = d[@"landscapeX"];
+        if ([lx isKindOfClass:[NSString class]] && [lx length]) {
+            CGFloat v = [lx floatValue];
+            if (v >= 0.0 && v <= 430.0) WILandX = v;
+        }
+        id ly = d[@"landscapeY"];
+        if ([ly isKindOfClass:[NSString class]] && [ly length]) {
+            CGFloat v = [ly floatValue];
+            if (v >= 0.0 && v <= 932.0) WILandY = v;
+        }
         [WIPersistentBIDs removeAllObjects];
         // AltList 多选页把"开着开关的 App bid 数组"整体写进 enabledApps：
         // 键值一变（Darwin 通知触发重读）→ 白名单即时更新，选中即常驻、取消即不常驻
@@ -1820,8 +1822,8 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.81 loaded, springboard pid=%d ===", getpid());
-    WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landRightInset=%.1f landTopInset=%.1f logging=%d whitelist=%lu",
+    WILog(@"=== NotificationIslandPersist v1.2.82 loaded, springboard pid=%d ===", getpid());
+    WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landX=%.1f landY=%.1f logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
-          WILandRightInset, WILandTopInset, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
+          WILandX, WILandY, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }

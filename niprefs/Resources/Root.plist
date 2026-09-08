@@ -123,17 +123,17 @@
 			<key>label</key>
 			<string>横屏小岛位置微调</string>
 			<key>footerText</key>
-			<string>横屏小岛落不到正确位置时手动填数字：距右缘 = 图标中心到屏幕右缘的距离（默认 151），距顶部 = 图标中心到屏幕顶部的距离（默认 11）。数字越小越靠右上。改完注销生效。</string>
+			<string>数字 = 图标中心在屏幕上的物理位置（距屏幕左缘 / 距屏幕顶缘，单位 pt，横屏竖屏同一把尺，翻转手机位置不变）。截图里量一下就准：想往哪挪就把图标中心想放的点，横坐标 / 3、纵坐标 / 3 填进去。默认 318 / 30 = 灵动岛挖孔右侧（原生横屏小岛位）。改完注销生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSEditTextCell</string>
 			<key>label</key>
-			<string>距右缘（默认 151）</string>
+			<string>距屏幕左缘（默认 318）</string>
 			<key>key</key>
-			<string>landscapeRightInset</string>
+			<string>landscapeX</string>
 			<key>default</key>
-			<string>151</string>
+			<string>318</string>
 			<key>keyboard</key>
 			<string>NumbersAndPunctuation</string>
 			<key>defaults</key>
@@ -143,11 +143,11 @@
 			<key>cell</key>
 			<string>PSEditTextCell</string>
 			<key>label</key>
-			<string>距顶部（默认 11）</string>
+			<string>距屏幕顶缘（默认 30）</string>
 			<key>key</key>
-			<string>landscapeTopInset</string>
+			<string>landscapeY</string>
 			<key>default</key>
-			<string>11</string>
+			<string>30</string>
 			<key>keyboard</key>
 			<string>NumbersAndPunctuation</string>
 			<key>defaults</key>
