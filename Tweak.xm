@@ -1000,8 +1000,8 @@ static void WILandPlaceWindow(void) {
         return;
     }
     // 目标物理点 → 窗口局部坐标（系统自动折算宿主翻转/旋转）
-    CGPoint phys = CGPointMake(WILandX, WILandY);
-    CGPoint local = [scr.fixedCoordinateSpace convertPoint:phys toCoordinateSpace:w];
+    CGPoint local = [scr.fixedCoordinateSpace convertPoint:CGPointMake(WILandX, WILandY)
+                                           toCoordinateSpace:w];
     // 窗口自身无 transform（transform 在胶囊上）→ 局部轴与父轴平行，center 平移
     // (local-18.5) 即让局部中心对准目标物理点，一次收敛（宿主旋转由 convertPoint 折算）
     w.center = CGPointMake(w.center.x + (local.x - 18.5), w.center.y + (local.y - 18.5));
@@ -1013,10 +1013,6 @@ static void WILandPlaceWindow(void) {
     long long o = WIFrontOrientation();
     double base = (o == 3) ? M_PI_2 : (o == 4) ? -M_PI_2 : 0.0;   // 原逻辑内容角
     WILandCapsule.transform = CGAffineTransformMakeRotation(base - hostAngle);
-    // 探针：目标物理点 vs 实际物理中心（收敛验证；方向锁开实测若两者一致=根治生效）
-    CGPoint actual = [w convertPoint:CGPointMake(18.5, 18.5) toCoordinateSpace:scr.fixedCoordinateSpace];
-    WILog(@"LAND place targetPhys=(%.0f,%.0f) actualPhys=(%.0f,%.0f) hostAngle=%.0f° theta=%lld",
-          phys.x, phys.y, actual.x, actual.y, hostAngle * 180.0 / M_PI, o);
 }
 
 // 只展示一个（老板定版"副岛常驻一个"）：取最近有消息、且仍在常驻的 bid
@@ -1031,7 +1027,7 @@ static NSString *WILandPickBid(void) {
 }
 
 static void WILandHide(void) {
-    if (WILandWindow && !WILandWindow.hidden) { WILandWindow.hidden = YES; WILog(@"LAND hide"); }
+    if (WILandWindow && !WILandWindow.hidden) WILandWindow.hidden = YES;
     WILandBid = nil;
 }
 
@@ -1056,7 +1052,6 @@ static void WILandEnsureWindow(void) {
     cap.clipsToBounds = YES;
     cap.wiTapBlock = ^{
         NSString *b = WILandBid;
-        WILog(@"LAND tap bid=%@", b);
         if (!b) return;
         WIInvalidatePill(b);    // 竖屏同款顺序（v1.2.21 竞态铁律：先 invalidate 再 launch）
         WILaunchApp(b);
@@ -1075,7 +1070,6 @@ static void WILandEnsureWindow(void) {
     [rvc.view addSubview:cap];
 
     WILandIconView = iv; WILandDotView = dot; WILandCapsule = cap; WILandWindow = w;
-    WILog(@"LAND window created scene=%@", NSStringFromClass([w.windowScene class]));
 }
 
 
@@ -1106,7 +1100,6 @@ static void WIUpdateLandscapeIsland(void) {
         WILandWindow.bounds = CGRectMake(0, 0, 37.0, 37.0);
         WILandCapsule.bounds = CGRectMake(0, 0, 37.0, 37.0);
         WILandCapsule.center = CGPointMake(18.5, 18.5);
-        BOOL wasHidden = WILandWindow.hidden;
         WILandWindow.hidden = NO;            // 先显示再定位：换算基于真实挂载几何
         WILandPlaceWindow();                 // 闭环定位 + 胶囊方向（含宿主翻转补偿）
         // 图标：只读缓存（主线程零 IO）；换 bid 时把旧槽位摘掉，防止别的 App 图标刷到本视图
@@ -1122,9 +1115,6 @@ static void WIUpdateLandscapeIsland(void) {
         WILandIconView.image = img;
         WILandDotView.hidden = (img != nil);
         if (!img) WIFetchIconAsync(bid);   // 幂等；到位后经槽位自动刷图并隐藏蓝点
-        if (wasHidden) {
-            WILog(@"LAND show bid=%@", bid);
-        }
     } @catch (id e) { WILog(@"LAND exception: %@", e); }
 }
 
@@ -1780,7 +1770,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 %hook SpringBoard
 - (void)noteInterfaceOrientationChanged:(long long)orientation duration:(double)duration updateMirroredDisplays:(BOOL)update logMessage:(id)message {
     %orig;
-    WILog(@"ROTATE orientation=%lld dur=%.2f", orientation, duration);
     dispatch_async(dispatch_get_main_queue(), ^{ WIUpdateLandscapeIsland(); });
     // SOISM v1.6.9 教训：SB 转场冻结 ~0.6-1s 会吃掉当帧这次布局 → 2s 后单次幂等补排
     //（一次 dispatch_after，非轮询；冻结必已结束，重排必生效）
@@ -1797,7 +1786,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 %hook SBLockScreenManager
 - (void)_reallySetUILocked:(BOOL)locked {
     %orig;
-    WILog(@"LOCKSTATE locked=%d", locked ? 1 : 0);
     dispatch_async(dispatch_get_main_queue(), ^{ WIUpdateLandscapeIsland(); });
 }
 %end
@@ -1874,7 +1862,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.84 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.85 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landX=%.1f landY=%.1f logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
           WILandX, WILandY, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
