@@ -191,6 +191,8 @@ static NSString *WIStrSel(id obj, NSString *selName) {
 
 static void WIInvalidatePill(NSString *bid); // 前向声明
 static void WIUpdateLandscapeIsland(void);   // v1.2.75 横屏常驻副岛（前向声明：注册/下屏/旋转共用）
+// v1.2.75：横屏岛当前展示的 App（定义在文件前部——WICleanupPill 下屏清理路径在横屏模块之前）
+static NSString *WILandBid = nil;
 
 // ---------- 跳转 App + 清零 ----------
 // v1.2.3：iOS 16 SBApplicationController 没有 launchApplicationWithIdentifier:suspended:（日志实锤
@@ -898,7 +900,6 @@ static UIWindow *WILandWindow = nil;
 static UIView *WILandCapsule = nil;         // 37x37 黑底圆胶囊（副岛小圆尺寸）
 static UIImageView *WILandIconView = nil;   // 24x24 App 图标（唯一内容）
 static UIView *WILandDotView = nil;         // 图标未到位时的蓝点占位（tag=102，复用自动隐藏机制）
-static NSString *WILandBid = nil;           // 当前横屏岛展示的 App
 static NSString *WILandSlotBid = nil;       // 图标槽位登记在哪个 bid 名下（换 bid 要摘旧槽）
 static CGRect WIMinimalScreenFrame = {{0,0},{0,0}};   // 竖屏副岛的屏幕物理坐标（运行时抓，兜底有常量）
 
@@ -934,12 +935,18 @@ static UIWindowScene *WILandHostScene(void) {
         if (![sc isKindOfClass:[UIWindowScene class]]) continue;
         if ([NSStringFromClass([sc class]) isEqualToString:@"SBSystemApertureWindowScene"]) return (UIWindowScene *)sc;
     }
-    for (UIWindow *w in app.windows) {
+    // iOS15+ 走 UIWindowScene.windows（UIApplication.windows 已 deprecated，roothide CI 开 -Werror 会判失败）
+    NSMutableArray<UIWindow *> *all = [NSMutableArray array];
+    for (UIScene *sc in app.connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+        [all addObjectsFromArray:((UIWindowScene *)sc).windows];
+    }
+    for (UIWindow *w in all) {
         if (!w.windowScene) continue;
         NSString *cn = NSStringFromClass([w class]);
         if ([cn containsString:@"Aperture"] || [cn containsString:@"StatusBar"]) return w.windowScene;
     }
-    for (UIWindow *w in app.windows) { if (w.windowScene) return w.windowScene; }
+    for (UIWindow *w in all) { if (w.windowScene) return w.windowScene; }
     return nil;
 }
 
