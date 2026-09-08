@@ -966,6 +966,45 @@ static UIWindowScene *WILandHostScene(void) {
     return nil;
 }
 
+// ⭐ v1.2.83 横屏落点【坐标空间闭环换算】（根治：方向锁开 + App 强制旋转宿主被翻转时不再乱跑）
+//   背景：v1.2.82 假设"窗口(挂 SBSystemApertureWindowScene)坐标系恒=竖屏物理面板 430x932、
+//   横屏不旋转"→ center 直接设物理值。方向锁关(设备旋转)时成立；但【方向锁开 + 视频 App 全屏
+//   强制旋转】时宿主 scene 被翻转(老板实锤：锁关正常/锁开乱，SOISM 同病=系统级现象)，该假设
+//   被打破 → 直接设 center=物理值就渲染到错位点(落到"上下"位置)。
+//   根治思路：不依赖宿主转不转这个不稳定特性。目标物理点 P=(WILandX,WILandY) 定义在
+//   UIScreen.fixedCoordinateSpace(固定物理坐标,恒 430x932 语义)。每次 show 把 P 经系统坐标空间
+//   API 转换到窗口局部坐标 → 平移窗口使局部中心(18.5,18.5)对齐 P。UIKit 的 coordinateSpace
+//   转换内部自动包含宿主翻转/旋转信息 → 宿主转不转都收敛到同一物理点。
+//   ⭐ 此方案零 scene 特性依赖 → SOISM 等其它插件可原样移植（对照：SOISM 的 fo3/fo4 手工
+//   镜像双支公式本质是手写"界面坐标→宿主坐标"，宿主行为一不稳定就乱；坐标空间 API 免手写）。
+static void WILandPlaceWindow(void) {
+    UIScreen *scr = [UIScreen mainScreen];
+    UIWindow *w = WILandWindow;
+    if (!w) return;
+    if (!w.windowScene) {   // 宿主 scene 没找到：退化直接设物理值（旧行为，正常竖屏可用）
+        w.center = CGPointMake(WILandX, WILandY);
+        return;
+    }
+    // 目标物理点 → 窗口局部坐标（系统自动折算宿主翻转/旋转）
+    CGPoint phys = CGPointMake(WILandX, WILandY);
+    CGPoint local = [scr.fixedCoordinateSpace convertPoint:phys toCoordinateSpace:w];
+    // 窗口自身无 transform（transform 在胶囊上）→ 局部轴与父轴平行，center 平移
+    // (local-18.5) 即让局部中心对准目标物理点，一次收敛（宿主旋转由 convertPoint 折算）
+    w.center = CGPointMake(w.center.x + (local.x - 18.5), w.center.y + (local.y - 18.5));
+    // ⭐ 宿主实际旋转角探测：窗口 x 轴在物理空间的方位角。宿主恒竖屏=0；方向锁开被
+    // App 强制转=±90°。胶囊方向补偿 = 原逻辑角度 - hostAngle，宿主已转的部分不再双转。
+    CGPoint a0 = [w convertPoint:CGPointZero toCoordinateSpace:scr.fixedCoordinateSpace];
+    CGPoint a1 = [w convertPoint:CGPointMake(1.0, 0.0) toCoordinateSpace:scr.fixedCoordinateSpace];
+    double hostAngle = atan2(a1.y - a0.y, a1.x - a0.x);   // 弧度，窗口 x 轴相对物理
+    long long o = WIFrontOrientation();
+    double base = (o == 3) ? M_PI_2 : (o == 4) ? -M_PI_2 : 0.0;   // 原逻辑内容角
+    WILandCapsule.transform = CGAffineTransformMakeRotation(base - hostAngle);
+    // 探针：目标物理点 vs 实际物理中心（收敛验证；方向锁开实测若两者一致=根治生效）
+    CGPoint actual = [w convertPoint:CGPointMake(18.5, 18.5) toCoordinateSpace:scr.fixedCoordinateSpace];
+    WILog(@"LAND place targetPhys=(%.0f,%.0f) actualPhys=(%.0f,%.0f) hostAngle=%.0f° theta=%lld",
+          phys.x, phys.y, actual.x, actual.y, hostAngle * 180.0 / M_PI, o);
+}
+
 // 只展示一个（老板定版"副岛常驻一个"）：取最近有消息、且仍在常驻的 bid
 static NSString *WILandPickBid(void) {
     NSString *best = nil; NSDate *bestT = nil;
@@ -1038,24 +1077,24 @@ static void WIUpdateLandscapeIsland(void) {
         if (!bid) { WILandHide(); return; }
         WILandEnsureWindow();
         WILandBid = bid;
-        // ⭐ v1.2.82 落点 = 物理面板坐标直接设（无 fo 分支）：
-        //   NIP window（aperture scene）坐标系恒 = 竖屏物理面板 430x932、原点左上、横屏不旋转
-        //   （v1.2.77 center{247,22} 落摄像头挖孔实证）。center=(WILandX, WILandY) 即物理位置，
-        //   fo3/fo4 共用 → 翻转手机图标恒贴同一点（与原生岛贴挖孔同行为），永不乱跳。
-        //   对比 SOISM：它挂 SBWindowScene 系随界面转的窗口才需要 fo3/fo4 镜像双支公式；
-        //   我们 aperture scene 窗口不转，照抄 SOISM 公式反而错（v1.2.80/81 反复踩坑）。
+        // ⭐ v1.2.83 落点 = 【坐标空间闭环换算】(WILandPlaceWindow)——不再假设宿主 scene 恒不转：
+        //   v1.2.82"center=物理面板坐标直设"在方向锁关(设备旋转)成立；但方向锁开 + App 全屏强制
+        //   旋转时宿主被翻转 → 直设渲染到错位点(老板实锤锁关正常/锁开乱；SOISM 同病)。现在把
+        //   目标物理点(WILandX/WILandY, fixedCoordinateSpace)经系统坐标空间 API 折算成窗口 center，
+        //   宿主转不转都收敛同一物理点；胶囊方向 = base(fo) - hostAngle(宿主已转部分不双转)。
         // 布局铁律：transform 下不用 frame setter → window 用 bounds+center 显式赋值。
         CGFloat cx = WILandX;
         CGFloat cy = WILandY;
         // clamp 防冲出物理面板（调数字手滑也不消失；不用 MIN/MAX 宏——CI 编译单元不可见）
         cx = cx < 18.5 ? 18.5 : (cx > 430.0 - 18.5 ? 430.0 - 18.5 : cx);
         cy = cy < 18.5 ? 18.5 : (cy > 932.0 - 18.5 ? 932.0 - 18.5 : cy);
+        WILandX = cx; WILandY = cy;   // 回写 clamp 结果，place 用同一组值
         WILandWindow.bounds = CGRectMake(0, 0, 37.0, 37.0);
-        WILandWindow.center = CGPointMake(cx, cy);
         WILandCapsule.bounds = CGRectMake(0, 0, 37.0, 37.0);
         WILandCapsule.center = CGPointMake(18.5, 18.5);
-        long long o = WIFrontOrientation();
-        WILandCapsule.transform = CGAffineTransformMakeRotation((o == 3) ? M_PI_2 : (o == 4) ? -M_PI_2 : 0.0);
+        BOOL wasHidden = WILandWindow.hidden;
+        WILandWindow.hidden = NO;            // 先显示再定位：换算基于真实挂载几何
+        WILandPlaceWindow();                 // 闭环定位 + 胶囊方向（含宿主翻转补偿）
         // 图标：只读缓存（主线程零 IO）；换 bid 时把旧槽位摘掉，防止别的 App 图标刷到本视图
         if (WILandSlotBid && ![WILandSlotBid isEqualToString:bid]) {
             [WIIconSlots[WILandSlotBid] removeObject:WILandIconView];
@@ -1069,9 +1108,8 @@ static void WIUpdateLandscapeIsland(void) {
         WILandIconView.image = img;
         WILandDotView.hidden = (img != nil);
         if (!img) WIFetchIconAsync(bid);   // 幂等；到位后经槽位自动刷图并隐藏蓝点
-        if (WILandWindow.hidden) {
-            WILandWindow.hidden = NO;
-            WILog(@"LAND show bid=%@ center=%@ theta=%lld", bid, NSStringFromCGPoint(WILandWindow.center), o);
+        if (wasHidden) {
+            WILog(@"LAND show bid=%@", bid);
         }
     } @catch (id e) { WILog(@"LAND exception: %@", e); }
 }
@@ -1822,7 +1860,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.82 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.83 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landX=%.1f landY=%.1f logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
           WILandX, WILandY, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
