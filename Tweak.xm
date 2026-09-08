@@ -896,6 +896,20 @@ static void WIInvalidatePill(NSString *bid) {
 - (void)wiDidTap:(id)sender { if (self.wiTapBlock) self.wiTapBlock(); }
 @end
 
+// ⭐ v1.2.84 横屏窗口禁转 rootVC：消除"设备旋转时系统把窗口当普通窗口做旋转转场，
+// 一个框带着图标转一圈再拉回原位"的视觉现象。
+// 根因：普通 UIViewController 默认 supportedInterfaceOrientations=All 会响应 scene 旋转
+// → 系统对我们的 37x37 窗口也生成旋转转场动画（图标被带着转一圈）。禁转后窗口坐标系
+// 恒钉在物理面板（v1.2.82 实测常态），系统不再对它做旋转动画 → 图标纹丝不动。
+// v1.2.83 闭环换算(convertPoint)保留作兜底：万一宿主仍翻转，落点照样收敛同一物理点。
+@interface WILandRootVC : UIViewController
+@end
+@implementation WILandRootVC
+- (BOOL)_canShowWhileLocked { return YES; }          // 锁屏保险（SOISM SMWindow 同款）
+- (BOOL)shouldAutorotate { return NO; }              // 核心：不参与系统旋转转场
+- (NSUInteger)supportedInterfaceOrientations { return UIInterfaceOrientationMaskPortrait; }
+@end
+
 static UIWindow *WILandWindow = nil;
 static UIView *WILandCapsule = nil;         // 37x37 黑底圆胶囊（副岛小圆尺寸）
 static UIImageView *WILandIconView = nil;   // 24x24 App 图标（唯一内容）
@@ -1032,7 +1046,7 @@ static void WILandEnsureWindow(void) {
     w.backgroundColor = [UIColor clearColor];
     w.userInteractionEnabled = YES;
     w.hidden = YES;
-    UIViewController *rvc = [[UIViewController alloc] init];
+    UIViewController *rvc = [[WILandRootVC alloc] init];   // v1.2.84 禁转：不参与系统旋转转场
     rvc.view.backgroundColor = [UIColor clearColor];
     w.rootViewController = rvc;
 
@@ -1860,7 +1874,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.83 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.84 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landX=%.1f landY=%.1f logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
           WILandX, WILandY, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
