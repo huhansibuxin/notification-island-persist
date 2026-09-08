@@ -901,7 +901,12 @@ static UIView *WILandCapsule = nil;         // 37x37 黑底圆胶囊（副岛小
 static UIImageView *WILandIconView = nil;   // 24x24 App 图标（唯一内容）
 static UIView *WILandDotView = nil;         // 图标未到位时的蓝点占位（tag=102，复用自动隐藏机制）
 static NSString *WILandSlotBid = nil;       // 图标槽位登记在哪个 bid 名下（换 bid 要摘旧槽）
-static CGRect WIMinimalScreenFrame = {{0,0},{0,0}};   // 竖屏副岛的屏幕物理坐标（运行时抓，兜底有常量）
+// 竖屏副岛位置，存【物理固定坐标系】（UIScreen.fixedCoordinateSpace，永随屏幕物理朝向，
+// 不随界面方向变）。v1.2.76 根因修复：旧版存的是"竖屏 window 坐标系"的值，横屏下 window
+// 坐标系已轴互换(390x844→844x390)，拿旧坐标设 frame → 每次重排都算出不同物理点 = 老板实锤
+// 的"跳两下"。统一到固定坐标系后：不管重算多少次、也不管当前横竖屏，转回当前坐标系得到的
+// 永远是同一个物理点 → 根本不会跳（不是"跳了再锁回来"的补丁）。
+static CGRect WIMinimalScreenFrame = {{0,0},{0,0}};
 
 // 方向：前台 App 方向（SOISM v1.5.1 实锤唯一可信源）
 static long long WIFrontOrientation(void) {
@@ -1009,11 +1014,15 @@ static void WILandEnsureWindow(void) {
     WILog(@"LAND window created scene=%@", NSStringFromClass([w.windowScene class]));
 }
 
-// 抓一次竖屏副岛的屏幕物理坐标（低频：只在 mode 变化时调，命中即存；横屏复用该点）
+// 抓一次竖屏副岛的位置（低频：只在 mode 变化时调，命中即存；横屏复用该点）。
+// v1.2.76：存的是 fixedCoordinateSpace（物理固定坐标，不随界面方向变），且只在竖屏抓——
+// 横屏转场中 pill 正被框架搬动，抓到的不是"竖屏副岛那一点"。
 static void WICaptureMinimalFrame(NSString *bid) {
+    if (WIIsLandscapeNow()) return;   // 横屏/转场中不抓，防污染缓存
     UIView *pill = WIPillViews[bid];
     if (!pill || !pill.window || !pill.superview) return;
-    CGRect r = [pill.superview convertRect:pill.frame toView:nil];
+    UIScreen *scr = [UIScreen mainScreen];
+    CGRect r = [pill.superview convertRect:pill.frame toCoordinateSpace:scr.fixedCoordinateSpace];
     if (r.size.width < 1.0 || r.size.height < 1.0) return;
     CGRect old = WIMinimalScreenFrame;
     if (fabs(r.origin.x - old.origin.x) < 0.5 && fabs(r.origin.y - old.origin.y) < 0.5 &&
@@ -1034,12 +1043,18 @@ static void WIUpdateLandscapeIsland(void) {
         if (!bid) { WILandHide(); return; }
         WILandEnsureWindow();
         WILandBid = bid;
-        // 位置：竖屏副岛那一点的屏幕物理坐标（抓不到→兜底：屏幕上半居中右侧，副岛小圆位）
-        CGRect fr = WIMinimalScreenFrame;
-        if (fr.size.width < 1.0 || fr.size.height < 1.0) {
-            CGSize sc = [UIScreen mainScreen].bounds.size;
-            fr = CGRectMake(floor(sc.width / 2.0) + 46.0, 11.0, 37.0, 37.0);
+        // 位置（v1.2.76 根因修复）：缓存/兜底全部存物理固定坐标系（fixedCoordinateSpace），
+        // 设 frame 前统一转回"当前屏幕坐标空间"。转场中 UIScreen.bounds 随方向变（390x844↔
+        // 844x390），旧版直接拿竖屏坐标系缓存值当横屏 frame 用 → 每次重排算出不同物理点 =
+        // "跳两下"实锤。现在不管重算几次、转场进行到哪一步，转出来的都是同一个物理点。
+        UIScreen *scr = [UIScreen mainScreen];
+        CGRect fixed = WIMinimalScreenFrame;
+        if (fixed.size.width < 1.0 || fixed.size.height < 1.0) {
+            // 兜底直接在固定坐标系里定义（恒为竖屏物理尺寸），与缓存同一坐标系
+            CGRect fb = scr.fixedCoordinateSpace.bounds;
+            fixed = CGRectMake(floor(fb.size.width / 2.0) + 46.0, 11.0, 37.0, 37.0);
         }
+        CGRect fr = [scr.coordinateSpace convertRect:fixed fromCoordinateSpace:scr.fixedCoordinateSpace];
         // transform 非恒等时 frame 不可信 → 用 bounds + center 定位（位置不做横屏搬位，老板定版）
         // 窗口框直接等于小圆框（只拦这一块触摸），胶囊在窗口内居中
         WILandWindow.frame = CGRectMake(CGRectGetMidX(fr) - 18.5, CGRectGetMidY(fr) - 18.5, 37.0, 37.0);
@@ -1779,6 +1794,17 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 %end
 
 %ctor {
+    // v1.2.76 iOS 版本闸门（别人 iOS17 装了就安全模式的防护）：全套机制按 iOS16 私有体系实现
+    // （SBPrototypeAdvancedActivityElementViewProvider + registerElement:）。iOS17 上 aperture
+    // 框架协议已变——注册进去的裸 provider 实例会被框架调到它没实现的方法 → unrecognized
+    // selector → SB 启动即崩进安全模式。非 iOS16：完全不装配（装了=没装，绝不崩）。
+    // Logos %hook 对不存在的类自动跳过、空字典消息全部 no-op，此处 return 后剩余 hook 均空转。
+    NSOperatingSystemVersion wiOSV = [[NSProcessInfo processInfo] operatingSystemVersion];
+    if (wiOSV.majorVersion != 16) {
+        NSLog(@"[NIP] iOS %lld detected — tweak is iOS16-only, staying inert to avoid safe mode",
+              (long long)wiOSV.majorVersion);
+        return;
+    }
     // v1.2.1：极简 %ctor——只初始化字典（v1.2.0 在此装配 KVO/创建 watcher 实测疑似挂死 SB）
     WIElements   = [NSMutableDictionary dictionary];
     WIAssertions = [NSMutableDictionary dictionary];
@@ -1797,7 +1823,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.75 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.76 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
           WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
