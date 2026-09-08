@@ -1033,19 +1033,35 @@ static void WIUpdateLandscapeIsland(void) {
         if (!bid) { WILandHide(); return; }
         WILandEnsureWindow();
         WILandBid = bid;
-        // 位置（v1.2.78 定版）：横屏岛贴顶部【右侧】= 原生副岛(minimal)的位置。
-        // ⚠️ 抓帧路径已判死删除（SSH 日志实锤 2026-09-08）：横屏转场那一下抓到的
-        // rect={{191~302, 4.8~99.3},{32,26}} 三次切换三次不同值——①尺寸 32x26 是药丸内部
-        // 子视图不是副岛位；②全是转场动画中间态；③是竖屏坐标系的值（pill 所在窗口不随方向
-        // 翻转），与自建 window 的横屏坐标系不是一套 → 拿它定位必错，数据源不可用。
-        // 改为横屏坐标固定目标点：距屏幕右缘 151pt（与竖屏副岛右缘留白同款），y=11 状态栏下方。
-        // 宽度取固定坐标系物理高（恒定 932，转场中 UIScreen.bounds 还没翻转也算得准）→
-        // 转场任何阶段重算都是同一个值，不会跳。偏差调 WILandRightInset 一个常量即可。
-        CGFloat landW = [UIScreen mainScreen].fixedCoordinateSpace.bounds.size.height;
-        WILandWindow.frame = CGRectMake(floor(landW - WILandRightInset - 37.0), WILandTopInset, 37.0, 37.0);
+        // 位置（v1.2.80 根因修复）：自建 window 的坐标系【恒为竖屏物理面板 430x932，永不随
+        // 界面旋转】（SOISM 铁律"自建 window 永不自转"——胶囊 transform 转了，位置也必须用
+        // 面板坐标算！）。v1.2.78/79 拿横屏宽 932 当分母算 x=744~895 → 全部甩出 430 宽面板外
+        // = 图标不上屏实锤（SSH 日志 frame={{795,50}}→{{845,100}} 数字生效但看不见）。
+        // 采用 SOISM v1.5.6/v1.5.9 老板实机验证的面板映射公式（渲染面板 430x932，显示映射
+        // 把面板转到物理 932x430）：
+        //   fo=3 LandscapeLeft ：视野顶 = 面板 x=430 端 → cx = 430 - 距顶 - 18.5
+        //                        视野右 = 面板 y=932 端 → cy = (932 - 距右) + 18.5
+        //   fo=4 LandscapeRight：视野顶 = 面板 x=0   端 → cx = 距顶 + 18.5
+        //                        视野右 = 面板 y=0   端 → cy = 距右 - 18.5
+        // 设置页语义不变：距右缘/距顶部 = 横屏视觉坐标里图标中心到右缘/顶缘的距离。
+        // 布局铁律：transform 下不用 frame setter → window 用 bounds+center 显式赋值。
+        CGSize fp = [UIScreen mainScreen].fixedCoordinateSpace.bounds.size;   // 恒 430x932
+        long long o = WIFrontOrientation();
+        CGFloat cx, cy;
+        if (o == 4) {
+            cx = WILandTopInset + 18.5;
+            cy = WILandRightInset - 18.5;
+        } else {
+            cx = fp.width - WILandTopInset - 18.5;
+            cy = fp.height - WILandRightInset + 18.5;
+        }
+        // 防冲出面板（调数字手滑也不消失）
+        cx = MIN(MAX(cx, 18.5), fp.width - 18.5);
+        cy = MIN(MAX(cy, 18.5), fp.height - 18.5);
+        WILandWindow.bounds = CGRectMake(0, 0, 37.0, 37.0);
+        WILandWindow.center = CGPointMake(cx, cy);
         WILandCapsule.bounds = CGRectMake(0, 0, 37.0, 37.0);
         WILandCapsule.center = CGPointMake(18.5, 18.5);
-        long long o = WIFrontOrientation();
         WILandCapsule.transform = CGAffineTransformMakeRotation((o == 3) ? M_PI_2 : (o == 4) ? -M_PI_2 : 0.0);
         // 图标：只读缓存（主线程零 IO）；换 bid 时把旧槽位摘掉，防止别的 App 图标刷到本视图
         if (WILandSlotBid && ![WILandSlotBid isEqualToString:bid]) {
@@ -1062,7 +1078,7 @@ static void WIUpdateLandscapeIsland(void) {
         if (!img) WIFetchIconAsync(bid);   // 幂等；到位后经槽位自动刷图并隐藏蓝点
         if (WILandWindow.hidden) {
             WILandWindow.hidden = NO;
-            WILog(@"LAND show bid=%@ frame=%@ theta=%lld", bid, NSStringFromCGRect(WILandWindow.frame), o);
+            WILog(@"LAND show bid=%@ center=%@ theta=%lld", bid, NSStringFromCGPoint(WILandWindow.center), o);
         }
     } @catch (id e) { WILog(@"LAND exception: %@", e); }
 }
@@ -1806,7 +1822,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.79 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.80 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landRightInset=%.1f landTopInset=%.1f logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
           WILandRightInset, WILandTopInset, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
