@@ -1047,9 +1047,9 @@ static void WIUpdateLandscapeIsland(void) {
         // 布局铁律：transform 下不用 frame setter → window 用 bounds+center 显式赋值。
         CGFloat cx = WILandX;
         CGFloat cy = WILandY;
-        // clamp 防冲出物理面板（调数字手滑也不消失）
-        cx = MIN(MAX(cx, 18.5), 430.0 - 18.5);
-        cy = MIN(MAX(cy, 932.0 - 18.5));
+        // clamp 防冲出物理面板（调数字手滑也不消失；不用 MIN/MAX 宏——CI 编译单元不可见）
+        cx = cx < 18.5 ? 18.5 : (cx > 430.0 - 18.5 ? 430.0 - 18.5 : cx);
+        cy = cy < 18.5 ? 18.5 : (cy > 932.0 - 18.5 ? 932.0 - 18.5 : cy);
         WILandWindow.bounds = CGRectMake(0, 0, 37.0, 37.0);
         WILandWindow.center = CGPointMake(cx, cy);
         WILandCapsule.bounds = CGRectMake(0, 0, 37.0, 37.0);
