@@ -1033,27 +1033,25 @@ static void WIUpdateLandscapeIsland(void) {
         if (!bid) { WILandHide(); return; }
         WILandEnsureWindow();
         WILandBid = bid;
-        // 位置（v1.2.80 根因修复）：自建 window 的坐标系【恒为竖屏物理面板 430x932，永不随
+        // 位置（v1.2.81 实测校准）：自建 window 的坐标系【恒为竖屏物理面板 430x932，永不随
         // 界面旋转】（SOISM 铁律"自建 window 永不自转"——胶囊 transform 转了，位置也必须用
         // 面板坐标算！）。v1.2.78/79 拿横屏宽 932 当分母算 x=744~895 → 全部甩出 430 宽面板外
-        // = 图标不上屏实锤（SSH 日志 frame={{795,50}}→{{845,100}} 数字生效但看不见）。
-        // 采用 SOISM v1.5.6/v1.5.9 老板实机验证的面板映射公式（渲染面板 430x932，显示映射
-        // 把面板转到物理 932x430）：
-        //   fo=3 LandscapeLeft ：视野顶 = 面板 x=430 端 → cx = 430 - 距顶 - 18.5
-        //                        视野右 = 面板 y=932 端 → cy = (932 - 距右) + 18.5
-        //   fo=4 LandscapeRight：视野顶 = 面板 x=0   端 → cx = 距顶 + 18.5
-        //                        视野右 = 面板 y=0   端 → cy = 距右 - 18.5
-        // 设置页语义不变：距右缘/距顶部 = 横屏视觉坐标里图标中心到右缘/顶缘的距离。
+        // = 图标不上屏实锤。v1.2.80 照搬 SOISM 公式方向仍反（老板实机 151/11 落右下角）。
+        // ⭐ v1.2.81 老板三组实测数据实锤 fo3 真实映射（面板 x=430端=视觉下、y=932端=视觉右）：
+        //   视觉上下 = 面板 x 轴（视觉顶 = 面板 x=0 端）→ cx = 距顶部
+        //   视觉左右 = 面板 y 轴（视觉右 = 面板 y=932 端）→ cy = 932 - 距右缘
+        //   fo4 为镜像（视觉顶 = 面板 x=430 端 / 视觉右 = 面板 y=0 端，未实测、按对称推）。
+        // 设置页语义（直观）：距顶部/距右缘 = 横屏画面里图标中心到视觉顶缘/右缘的距离。
         // 布局铁律：transform 下不用 frame setter → window 用 bounds+center 显式赋值。
         CGSize fp = [UIScreen mainScreen].fixedCoordinateSpace.bounds.size;   // 恒 430x932
         long long o = WIFrontOrientation();
         CGFloat cx, cy;
         if (o == 4) {
-            cx = WILandTopInset + 18.5;
-            cy = WILandRightInset - 18.5;
+            cx = fp.width - WILandTopInset;
+            cy = WILandRightInset;
         } else {
-            cx = fp.width - WILandTopInset - 18.5;
-            cy = fp.height - WILandRightInset + 18.5;
+            cx = WILandTopInset;
+            cy = fp.height - WILandRightInset;
         }
         // 防冲出面板（调数字手滑也不消失）
         cx = MIN(MAX(cx, 18.5), fp.width - 18.5);
@@ -1822,7 +1820,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.80 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.81 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landRightInset=%.1f landTopInset=%.1f logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
           WILandRightInset, WILandTopInset, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
