@@ -1,4 +1,9 @@
-// NotificationIslandPersist v1.2.1
+// NotificationIslandPersist v1.2.75
+// v1.2.75 横屏常驻副岛（老板定版）：横屏时原生 aperture 不渲染我们的常驻岛（系统行为）
+// → 自建小窗口补一个"副岛"：只显示 App 图标、位置=竖屏副岛那一点的屏幕物理坐标（不搬位）、
+// 图标跟随横屏方向转 ±90°；点击=跳 App+下岛，与竖屏完全一致。方向源 SpringBoard.
+// _frontMostAppOrientation、触发源 noteInterfaceOrientationChanged:（SOISM 全套实锤移植）。
+
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏（KVO frontmostApplication）。注入目标：com.apple.springboard
 //
@@ -43,6 +48,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <unistd.h>
+#include <math.h>
 
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
 #pragma clang diagnostic ignored "-Wundeclared-selector"
@@ -55,6 +61,7 @@ static BOOL WIPrefEnabled = YES; // 设置页全局（完整状态区在通知�
 static BOOL WIPrefLogging = NO;
 static BOOL WIPrefShowCount = YES;    // v1.2.36 药丸显示消息数量（默认开，关=只显示图标；v1.2.39 只管主岛，副岛永远无计数）
 static BOOL WIPrefShowOnLockscreen = YES; // v1.2.45 锁屏显示常驻（默认开=现状；关=锁屏不显示，给不需要的人）
+static BOOL WIPrefShowInLandscape = YES;  // v1.2.75 横屏常驻副岛（默认开；关=横屏什么都不显示=旧行为）
 static dispatch_queue_t WILogQueue(void) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
@@ -183,6 +190,7 @@ static NSString *WIStrSel(id obj, NSString *selName) {
 }
 
 static void WIInvalidatePill(NSString *bid); // 前向声明
+static void WIUpdateLandscapeIsland(void);   // v1.2.75 横屏常驻副岛（前向声明：注册/下屏/旋转共用）
 
 // ---------- 跳转 App + 清零 ----------
 // v1.2.3：iOS 16 SBApplicationController 没有 launchApplicationWithIdentifier:suspended:（日志实锤
@@ -775,6 +783,7 @@ static void WIRegisterPill(NSString *bid) {
                 // 视图不在此预建：由 minimalView hook 统一创建并存 WIPillViews[bid]
                 WILog(@"REGISTERED pill bid=%@ count=%@ assertionClass=%@",
                       bid, WICounts[bid], NSStringFromClass([assertion class]));
+                WIUpdateLandscapeIsland();   // v1.2.75：此刻若已在横屏，立即补上横屏副岛
             } else {
                 WILog(@"registerElement returned nil for bid=%@", bid);
             }
@@ -820,6 +829,12 @@ static void WICleanupPillState(NSString *bid) {
     [WILastMode removeObjectForKey:bid];
     [WICounts removeObjectForKey:bid];
     WILog(@"CLEANED pill bid=%@", bid);
+    // v1.2.75：下岛/划掉/打开 App 同步收横屏岛（下岛语义与竖屏一致）——异步重排，
+    // 避免在本函数（invalidate 同步路径）里重入 pick 下一个 bid
+    if (WILandBid && [WILandBid isEqualToString:bid]) {
+        WILandBid = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{ WIUpdateLandscapeIsland(); });
+    }
 }
 
 static void WIInvalidatePill(NSString *bid) {
@@ -840,6 +855,209 @@ static void WIInvalidatePill(NSString *bid) {
     // （v1.2.3 异步版同帧连打 4 条 SUPPRESS-activate 才消费掉）；非主线程才转主队列
     if ([NSThread isMainThread]) work();
     else dispatch_async(dispatch_get_main_queue(), work);
+}
+
+// =====================================================================
+// v1.2.75 横屏常驻副岛（老板定版）
+// 需求：横屏时原生 aperture 根本不渲染我们的常驻岛（系统行为，框架内救不回来）→ 自建小
+//   窗口补一个"副岛"：**只显示 App 图标**（无计数/无消息/无时间），位置 = 竖屏副岛那一点
+//   的屏幕物理坐标（老板定版"位置不变"——不做横屏搬位、不做坐标投影），图标跟随横屏方向
+//   转 ±90°（SOISM v1.5.5 实锤：自建 UIWindow 永不自动旋转，必须手工 transform）。
+//   点击 = 跳 App + 下岛，与竖屏 handleElementViewEvent 完全一致（先 invalidate 再 launch）。
+// 机制（全部 SOISM 实锤移植，勿自创）：
+//   · 方向源 = SpringBoard._frontMostAppOrientation（1=P 2=UD 3=LL 4=LR）。
+//     SBWindowSceneStatusBarManager.statusBarOrientation 已判死（SB 场景恒竖屏，app 全屏时
+//     恒 1，SOISM v1.5.0 铁证）；读不到才回退 UIDevice.orientation（编号同 UIInterface）。
+//   · 触发源 = SpringBoard.noteInterfaceOrientationChanged:（SOISM v1.5.3 实锤唯一在横屏
+//     稳定命中 3/4 的源）。
+//   · SB 转场冻结 ~0.6-1s 会吃掉当帧那次布局 → rotate 后 2s 单次幂等补排（v1.6.9 教训，
+//     单次 dispatch_after，非轮询）。
+//   · 窗口宿主 = SBSystemApertureWindowScene（灵动岛 scene，层级正确；该 scene 锁屏不渲染
+//     → 锁屏天然不显示，正好），另按 SBLockScreenManager.isUILocked 兜底隐藏。
+// CPU：全事件驱动（rotate hook + 锁屏 hook + 注册/下屏事件 + 单次补排），零定时器零轮询。
+// =====================================================================
+
+@interface SpringBoard : UIApplication
+@end
+
+// 横屏胶囊（可点）：UIButton 子类自带点击回调，省一个 target 对象
+@interface WILandCapsuleButton : UIButton
+@property (nonatomic, copy) void (^wiTapBlock)(void);
+@end
+@implementation WILandCapsuleButton
+- (instancetype)initWithFrame:(CGRect)f {
+    if ((self = [super initWithFrame:f])) {
+        [self addTarget:self action:@selector(wiDidTap:) forControlEvents:UIControlEventTouchUpInside];
+    }
+    return self;
+}
+- (void)wiDidTap:(id)sender { if (self.wiTapBlock) self.wiTapBlock(); }
+@end
+
+static UIWindow *WILandWindow = nil;
+static UIView *WILandCapsule = nil;         // 37x37 黑底圆胶囊（副岛小圆尺寸）
+static UIImageView *WILandIconView = nil;   // 24x24 App 图标（唯一内容）
+static UIView *WILandDotView = nil;         // 图标未到位时的蓝点占位（tag=102，复用自动隐藏机制）
+static NSString *WILandBid = nil;           // 当前横屏岛展示的 App
+static NSString *WILandSlotBid = nil;       // 图标槽位登记在哪个 bid 名下（换 bid 要摘旧槽）
+static CGRect WIMinimalScreenFrame = {{0,0},{0,0}};   // 竖屏副岛的屏幕物理坐标（运行时抓，兜底有常量）
+
+// 方向：前台 App 方向（SOISM v1.5.1 实锤唯一可信源）
+static long long WIFrontOrientation(void) {
+    id sb = [UIApplication sharedApplication];
+    SEL s = NSSelectorFromString(@"_frontMostAppOrientation");
+    if (sb && [sb respondsToSelector:s]) {
+        NSMethodSignature *sg = [sb methodSignatureForSelector:s];
+        if (sg && [sg numberOfArguments] == 2 && strchr("iIlLqQsScC", *[sg methodReturnType])) {
+            @try { return ((long long (*)(id, SEL))objc_msgSend)(sb, s); } @catch (id e) {}
+        }
+    }
+    return (long long)[UIDevice currentDevice].orientation;   // 回退（编号与 UIInterfaceOrientation 一致）
+}
+static BOOL WIIsLandscapeNow(void) { long long o = WIFrontOrientation(); return (o == 3 || o == 4); }
+
+// 锁屏判定（验签调用，缺方法静默跳过：不给"装了就安全模式"留口子）
+static BOOL WIIsUILocked(void) {
+    id mgr = WITrySel(NSClassFromString(@"SBLockScreenManager"), @"sharedInstance");
+    if (!mgr) return NO;
+    SEL s = NSSelectorFromString(@"isUILocked");
+    if (![mgr respondsToSelector:s]) return NO;
+    NSMethodSignature *sg = [mgr methodSignatureForSelector:s];
+    if (!sg || !strchr("Bc", *[sg methodReturnType])) return NO;
+    @try { return ((BOOL (*)(id, SEL))objc_msgSend)(mgr, s); } @catch (id e) { return NO; }
+}
+
+// 窗口宿主 scene：灵动岛 scene（SOISM v1.5.4 同款；仅保证层级，旋转靠手工 transform）
+static UIWindowScene *WILandHostScene(void) {
+    UIApplication *app = [UIApplication sharedApplication];
+    for (UIScene *sc in app.connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+        if ([NSStringFromClass([sc class]) isEqualToString:@"SBSystemApertureWindowScene"]) return (UIWindowScene *)sc;
+    }
+    for (UIWindow *w in app.windows) {
+        if (!w.windowScene) continue;
+        NSString *cn = NSStringFromClass([w class]);
+        if ([cn containsString:@"Aperture"] || [cn containsString:@"StatusBar"]) return w.windowScene;
+    }
+    for (UIWindow *w in app.windows) { if (w.windowScene) return w.windowScene; }
+    return nil;
+}
+
+// 只展示一个（老板定版"副岛常驻一个"）：取最近有消息、且仍在常驻的 bid
+static NSString *WILandPickBid(void) {
+    NSString *best = nil; NSDate *bestT = nil;
+    for (NSString *b in WIAssertions) {
+        NSDate *t = WILastMsgTime[b];
+        if (!bestT || (t && [t compare:bestT] == NSOrderedDescending)) { best = b; bestT = t; }
+    }
+    if (!best && [WIAssertions count]) best = [[WIAssertions allKeys] firstObject];
+    return best;
+}
+
+static void WILandHide(void) {
+    if (WILandWindow && !WILandWindow.hidden) { WILandWindow.hidden = YES; WILog(@"LAND hide"); }
+    WILandBid = nil;
+}
+
+static void WILandEnsureWindow(void) {
+    if (WILandWindow) return;
+    // ⚠️ 窗口只做 37x37（跟副岛小圆同尺寸），绝不铺满全屏：全屏透明 window 只要
+    // userInteractionEnabled=YES 就会在 hit-test 里吞掉整个屏幕的触摸（app 点不动）。
+    // 我们只要那一个小圆可点 → 窗口框=小圆框，触摸拦截范围与视觉范围完全重合。
+    UIWindow *w = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 37, 37)];
+    w.windowScene = WILandHostScene();
+    w.windowLevel = UIWindowLevelStatusBar + 100.0;   // SOISM 实锤层级（1100，盖得住前台 App）
+    w.backgroundColor = [UIColor clearColor];
+    w.userInteractionEnabled = YES;
+    w.hidden = YES;
+    UIViewController *rvc = [[UIViewController alloc] init];
+    rvc.view.backgroundColor = [UIColor clearColor];
+    w.rootViewController = rvc;
+
+    WILandCapsuleButton *cap = [[WILandCapsuleButton alloc] initWithFrame:CGRectMake(0, 0, 37, 37)];
+    cap.backgroundColor = [UIColor blackColor];
+    cap.layer.cornerRadius = 18.5;
+    cap.clipsToBounds = YES;
+    cap.wiTapBlock = ^{
+        NSString *b = WILandBid;
+        WILog(@"LAND tap bid=%@", b);
+        if (!b) return;
+        WIInvalidatePill(b);    // 竖屏同款顺序（v1.2.21 竞态铁律：先 invalidate 再 launch）
+        WILaunchApp(b);
+        WILandHide();
+    };
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(6.5, 6.5, 24, 24)];
+    iv.contentMode = UIViewContentModeScaleAspectFit;
+    iv.clipsToBounds = YES;
+    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(13.5, 13.5, 10, 10)];
+    dot.backgroundColor = [UIColor systemBlueColor];
+    dot.layer.cornerRadius = 5;
+    dot.clipsToBounds = YES;
+    dot.tag = 102;              // 复用 WIFetchIconAsync 的"图标到位即隐藏同层 102"机制
+    [cap addSubview:iv];
+    [cap addSubview:dot];
+    [rvc.view addSubview:cap];
+
+    WILandIconView = iv; WILandDotView = dot; WILandCapsule = cap; WILandWindow = w;
+    WILog(@"LAND window created scene=%@", NSStringFromClass([w.windowScene class]));
+}
+
+// 抓一次竖屏副岛的屏幕物理坐标（低频：只在 mode 变化时调，命中即存；横屏复用该点）
+static void WICaptureMinimalFrame(NSString *bid) {
+    UIView *pill = WIPillViews[bid];
+    if (!pill || !pill.window || !pill.superview) return;
+    CGRect r = [pill.superview convertRect:pill.frame toView:nil];
+    if (r.size.width < 1.0 || r.size.height < 1.0) return;
+    CGRect old = WIMinimalScreenFrame;
+    if (fabs(r.origin.x - old.origin.x) < 0.5 && fabs(r.origin.y - old.origin.y) < 0.5 &&
+        fabs(r.size.width - old.size.width) < 0.5 && fabs(r.size.height - old.size.height) < 0.5) return;
+    WIMinimalScreenFrame = r;
+    WILog(@"MINIMAL-FRAME bid=%@ rect=%@", bid, NSStringFromCGRect(r));
+}
+
+static void WIUpdateLandscapeIsland(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ WIUpdateLandscapeIsland(); });
+        return;
+    }
+    @try {
+        if (!WISBReady || !WIPrefEnabled || !WIPrefShowInLandscape ||
+            !WIIsLandscapeNow() || WIIsUILocked()) { WILandHide(); return; }
+        NSString *bid = WILandPickBid();
+        if (!bid) { WILandHide(); return; }
+        WILandEnsureWindow();
+        WILandBid = bid;
+        // 位置：竖屏副岛那一点的屏幕物理坐标（抓不到→兜底：屏幕上半居中右侧，副岛小圆位）
+        CGRect fr = WIMinimalScreenFrame;
+        if (fr.size.width < 1.0 || fr.size.height < 1.0) {
+            CGSize sc = [UIScreen mainScreen].bounds.size;
+            fr = CGRectMake(floor(sc.width / 2.0) + 46.0, 11.0, 37.0, 37.0);
+        }
+        // transform 非恒等时 frame 不可信 → 用 bounds + center 定位（位置不做横屏搬位，老板定版）
+        // 窗口框直接等于小圆框（只拦这一块触摸），胶囊在窗口内居中
+        WILandWindow.frame = CGRectMake(CGRectGetMidX(fr) - 18.5, CGRectGetMidY(fr) - 18.5, 37.0, 37.0);
+        WILandCapsule.bounds = CGRectMake(0, 0, 37.0, 37.0);
+        WILandCapsule.center = CGPointMake(18.5, 18.5);
+        long long o = WIFrontOrientation();
+        WILandCapsule.transform = CGAffineTransformMakeRotation((o == 3) ? M_PI_2 : (o == 4) ? -M_PI_2 : 0.0);
+        // 图标：只读缓存（主线程零 IO）；换 bid 时把旧槽位摘掉，防止别的 App 图标刷到本视图
+        if (WILandSlotBid && ![WILandSlotBid isEqualToString:bid]) {
+            [WIIconSlots[WILandSlotBid] removeObject:WILandIconView];
+            WILandSlotBid = nil;
+        }
+        if (![WIIconSlots[bid] containsObject:WILandIconView]) {
+            WIRegisterIconSlot(bid, WILandIconView);
+            WILandSlotBid = bid;
+        }
+        UIImage *img = WIIconCache[bid];
+        WILandIconView.image = img;
+        WILandDotView.hidden = (img != nil);
+        if (!img) WIFetchIconAsync(bid);   // 幂等；到位后经槽位自动刷图并隐藏蓝点
+        if (WILandWindow.hidden) {
+            WILandWindow.hidden = NO;
+            WILog(@"LAND show bid=%@ center=%@ theta=%lld", bid, NSStringFromCGPoint(WILandCapsule.center), o);
+        }
+    } @catch (id e) { WILog(@"LAND exception: %@", e); }
 }
 
 // v1.2.8（老板定档）：取消强制上岛——被 alert/呈现压着就不动它，框架自然拉回，避免打断通知显示。
@@ -881,6 +1099,13 @@ static void WIInvalidatePill(NSString *bid) {
                 BOOL wasExp = (old && [old longLongValue] == 3);
                 BOOL exp = (mode == 3);
                 if (mode == 1 || mode == 2) WIUpdatePillForMode(bid, mode);
+                // v1.2.75：副岛态(mode=1)抓一次药丸的屏幕物理坐标——横屏岛复用的就是这一点
+                //（老板定版"位置=竖屏副岛位置不变"）。此时框架可能还没布完，0.4s 后再抓一次
+                if (mode == 1) {
+                    WICaptureMinimalFrame(bid);
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{ WICaptureMinimalFrame(bid); });
+                }
                 UIView *lead = WILeadViews[bid];
                 UIView *pill = WIPillViews[bid];
                 if (exp) {
@@ -1304,6 +1529,9 @@ static void WIReadPrefs(void) {
         // v1.2.45：锁屏显示常驻（默认开=现状行为）
         id sl = d[@"showOnLockscreen"];
         WIPrefShowOnLockscreen = sl ? [sl boolValue] : YES;
+        // v1.2.75：横屏常驻副岛（默认开=横屏补一个只带图标的小岛；关=横屏什么都不显示）
+        id lsc = d[@"showInLandscape"];
+        WIPrefShowInLandscape = lsc ? [lsc boolValue] : YES;
         [WIPersistentBIDs removeAllObjects];
         // AltList 多选页把"开着开关的 App bid 数组"整体写进 enabledApps：
         // 键值一变（Darwin 通知触发重读）→ 白名单即时更新，选中即常驻、取消即不常驻
@@ -1472,6 +1700,35 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 
 %end
 
+// ---------- v1.2.75 横屏常驻副岛：旋转 / 锁屏 两个事件源 ----------
+// SpringBoard.noteInterfaceOrientationChanged: —— SOISM v1.5.3 实锤唯一在横屏稳定命中
+// 3/4 的触发源（SBWindowSceneStatusBarManager.setStatusBarOrientation: 恒报 1 已证伪）。
+// 角度不在这里算，仍在 WIUpdateLandscapeIsland 里读 _frontMostAppOrientation。
+%hook SpringBoard
+- (void)noteInterfaceOrientationChanged:(long long)orientation duration:(double)duration updateMirroredDisplays:(BOOL)update logMessage:(id)message {
+    %orig;
+    WILog(@"ROTATE orientation=%lld dur=%.2f", orientation, duration);
+    dispatch_async(dispatch_get_main_queue(), ^{ WIUpdateLandscapeIsland(); });
+    // SOISM v1.6.9 教训：SB 转场冻结 ~0.6-1s 会吃掉当帧这次布局 → 2s 后单次幂等补排
+    //（一次 dispatch_after，非轮询；冻结必已结束，重排必生效）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ WIUpdateLandscapeIsland(); });
+}
+%end
+
+// 锁屏/解锁：iOS 锁屏恒竖屏，且灵动岛 scene 锁屏不渲染 → 全交给 WIUpdateLandscapeIsland
+// 的 isUILocked 判定（SOISM v1.6.0 同款：横屏锁屏时 _frontMostAppOrientation 会残留横屏值）
+@interface SBLockScreenManager : NSObject
++ (id)sharedInstance;
+@end
+%hook SBLockScreenManager
+- (void)_reallySetUILocked:(BOOL)locked {
+    %orig;
+    WILog(@"LOCKSTATE locked=%d", locked ? 1 : 0);
+    dispatch_async(dispatch_get_main_queue(), ^{ WIUpdateLandscapeIsland(); });
+}
+%end
+
 // ---------- App 激活下岛（v1.2.21 收敛为单一信号）：SBDeviceApplicationSceneHandle
 // 的 client settings 更新回调——App scene 前台/后台切换必经（点图标 resume、显式激活、
 // 视频接听全走这里），isEffectivelyForeground=YES 即该 App 到前台 → 有药丸就下岛。
@@ -1533,7 +1790,8 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.74 loaded, springboard pid=%d ===", getpid());
-    WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d logging=%d whitelist=%lu",
-          WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
+    WILog(@"=== NotificationIslandPersist v1.2.75 loaded, springboard pid=%d ===", getpid());
+    WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d logging=%d whitelist=%lu",
+          WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
+          WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
