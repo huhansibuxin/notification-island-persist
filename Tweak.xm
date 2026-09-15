@@ -1833,6 +1833,12 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 // 不去研究抖音侧如何压制，直接在 SpringBoard 侧把承载灵动岛的 SBSystemApertureWindow
 // 提权到能盖过前台 App 的层级（与横屏常驻岛 window 同款 1100）。
 // 只升不降；顺带打点"系统原本给灵动岛多少层级"——首条日志即可判定层级是否真是根因。
+// 编译期最小声明（dump SpringBoard/SBSystemApertureWindow.h：SBFSecureTouchPassThroughWindow → UIWindow）
+@interface SBSystemApertureWindow : UIWindow
+- (void)setWindowLevel:(double)level;
+- (void)setHidden:(BOOL)hidden;
+@end
+
 %hook SBSystemApertureWindow
 
 - (void)setWindowLevel:(double)level {
