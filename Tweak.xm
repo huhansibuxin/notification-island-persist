@@ -128,6 +128,10 @@ static const CGFloat WI_PILL_H    = 32.0;   // 药丸/段高（minimal、leading
 static const CGFloat WI_LAND_SIZE = 37.0;   // 横屏副岛窗口边长（= 原副岛小圆直径）
 static const CGFloat WI_PANEL_W   = 430.0;  // 竖屏物理面板宽（横屏落点 clamp 边界）
 static const CGFloat WI_PANEL_H   = 932.0;  // 竖屏物理面板高
+// v1.2.92 原生灵动岛提权（老板定版）：承载 Live Activity（如高德导航）的 SBSystemApertureWindow
+// 层级钉到不低于此值。= UIWindowLevelStatusBar(1000) + 100 —— 与我们横屏常驻岛 window 同款，
+// SOISM 实锤"盖得住前台 App"。语义只升不降（系统本给更高层级则不动，避免压低引出新问题）。
+static const CGFloat WI_ISLAND_LEVEL = 1100.0;
 static BOOL WISBReady = NO;                                            // SB 启动稳定闸门
 static NSString *const kWIDelayKey = @"NotifIslandPersistDelay";       // 延迟秒数，默认 2.0（v1.2.8）
 
@@ -970,6 +974,32 @@ static UIWindowScene *WILandHostScene(void) {
     return nil;
 }
 
+// v1.2.92 原生灵动岛提权（老板定版）：把已存在的 SBSystemApertureWindow 层级主动抬到
+// WI_ISLAND_LEVEL。分工——hook setWindowLevel: 兜"系统后续再设"，本函数兜"hook 装上之前
+// 就已建好的窗口"。幂等（只升不降），无定时器无轮询。
+static void WIBoostIslandWindow(void) {
+    UIWindowScene *sc = WILandHostScene();
+    if (!sc) return;
+    Class winCls = NSClassFromString(@"SBSystemApertureWindow");
+    if (!winCls) return;
+    for (UIWindow *w in sc.windows) {
+        if (![w isKindOfClass:winCls]) continue;
+        if (w.windowLevel < WI_ISLAND_LEVEL) {
+            WILog(@"APLV(eager) aperture windowLevel %.0f -> %.0f", w.windowLevel, WI_ISLAND_LEVEL);
+            w.windowLevel = WI_ISLAND_LEVEL;
+        }
+    }
+}
+
+// v1.2.92 抑制豁免打点（5s 节流：本方法可能被系统高频调用，日志只取样本不做刷屏）
+static void WILogSuppress(id element) {
+    static NSTimeInterval sLast = 0;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (now - sLast < 5.0) return;
+    sLast = now;
+    WILog(@"APLSUP chrome-suppress 豁免 el=%@", element);
+}
+
 // ⭐ v1.2.83 横屏落点【坐标空间闭环换算】（根治：方向锁开 + App 强制旋转宿主被翻转时不再乱跑）
 //   背景：v1.2.82 假设"窗口(挂 SBSystemApertureWindowScene)坐标系恒=竖屏物理面板 430x932、
 //   横屏不旋转"→ center 直接设物理值。方向锁关(设备旋转)时成立；但【方向锁开 + 视频 App 全屏
@@ -1777,7 +1807,48 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
                    dispatch_get_main_queue(), ^{
         WISBReady = YES;
         WILog(@"SB ready gate OPEN");
+        WIBoostIslandWindow();   // v1.2.92：原生灵动岛 window 提权（幂等，兜 hook 之前已存在的窗口）
     });
+}
+
+// ============ v1.2.92 第二保险：元素抑制豁免 ============
+// 若"层级"不是根因，那灵动岛消失更可能是系统主动"抑制"了 aperture 元素（现象 = 灵动岛一片空白，
+// window 还在但没有内容）。本方法是"某个元素是否该被抑制"的最终裁决点：
+//   allows=YES 表示本次抑制的理由正是"系统 chrome 抑制"（App 全屏 / 状态栏被隐藏等）——
+//   此时直接放行（返回 NO）→ 元素不被抑制 → 原生灵动岛（高德导航）继续显示。
+// 安全约束：① 锁屏时不豁免（保持系统锁屏原行为）；② 非 iOS16 闸门关闭直接走原逻辑；
+//          ③ 日志 5s 节流，不刷屏。
+- (BOOL)_shouldSuppressElement:(id)element allowsSuppressionForSystemChromeSuppression:(BOOL)allows {
+    BOOL r = %orig;
+    if (!WIGateOpen || !r || !allows) return r;
+    if (WIIsUILocked()) return r;
+    WILogSuppress(element);
+    return NO;
+}
+
+%end
+
+// ============ v1.2.92 原生灵动岛提权：承载 Live Activity 的 window ============
+// 需求（老板定版）：高德地图的 Live Activity（系统原生灵动岛）在抖音前台时不显示 →
+// 不去研究抖音侧如何压制，直接在 SpringBoard 侧把承载灵动岛的 SBSystemApertureWindow
+// 提权到能盖过前台 App 的层级（与横屏常驻岛 window 同款 1100）。
+// 只升不降；顺带打点"系统原本给灵动岛多少层级"——首条日志即可判定层级是否真是根因。
+%hook SBSystemApertureWindow
+
+- (void)setWindowLevel:(double)level {
+    double boosted = (level < WI_ISLAND_LEVEL) ? WI_ISLAND_LEVEL : level;
+    static double sLastLevel = -999999.0;   // 低频打点：层级变化才记一条
+    if (fabs(level - sLastLevel) > 0.5) {
+        sLastLevel = level;
+        WILog(@"APLV aperture windowLevel orig=%.0f -> set=%.0f", level, boosted);
+    }
+    %orig(boosted);
+}
+
+// 诊断（只打点不改行为）：判定"提权后仍不显示"是否因为 window 被 hide
+- (void)setHidden:(BOOL)hidden {
+    if (hidden != self.hidden) WILog(@"APLWH aperture hidden=%d", hidden ? 1 : 0);
+    %orig;
 }
 
 %end
@@ -1883,7 +1954,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIPersistentBIDs = [NSMutableSet set];
     WIGateOpen = YES;   // v1.2.91：全部状态就绪 → 开闸（非 iOS16 在上方已 return，闸门保持关闭）
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.91 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.92 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landX=%.1f landY=%.1f logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
           WILandX, WILandY, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
