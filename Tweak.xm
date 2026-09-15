@@ -1286,10 +1286,11 @@ static void WIUpdateLandscapeIsland(void) {
     BOOL showCnt = WIPrefShowCount && (mode == 2);
     UILabel *lb = (UILabel *)[pill viewWithTag:99];
     CGFloat want = WIPillWidthForText(lb ? lb.text : nil, showCnt);
-    // 去重打点（本方法可能每帧被调；mode / 被问 view / 目标宽 任一变化才记一条）
-    static long long sPSMode = -99; static CGFloat sPSWant = -1; static int sPSWho = -1;
-    if (mode != sPSMode || wcode != sPSWho || fabs(want - sPSWant) > 0.5) {
-        sPSMode = mode; sPSWant = want; sPSWho = wcode;
+    // 去重打点（本方法可能每帧被调；mode / 被问 view / 默认原值 任一变化才记一条）
+    // v1.2.89：去重键加上 orig（框架默认返回），这样"默认返回变没变"也能看到
+    static long long sPSMode = -99; static CGFloat sPSWant = -1; static int sPSWho = -1; static CGFloat sPSOrigW = -1;
+    if (mode != sPSMode || wcode != sPSWho || fabs(want - sPSWant) > 0.5 || fabs(orig.width - sPSOrigW) > 0.5) {
+        sPSMode = mode; sPSWant = want; sPSWho = wcode; sPSOrigW = orig.width;
         WILog(@"PILLSIZE who=%s mode=%lld suggested=%.0fx%.0f orig=%.0fx%.0f want=%.1f bid=%@",
               who, mode, suggested.width, suggested.height, orig.width, orig.height, want, bid);
     }
@@ -1298,6 +1299,27 @@ static void WIUpdateLandscapeIsland(void) {
         return CGSizeMake(want, orig.height > 1.0 ? orig.height : suggested.height);
     }
     return orig;
+}
+
+// v1.2.89：段边距协商打点（参考插件 PerfectDynamiclsland 也实现了本方法 → 它可能是
+// 药丸整体宽度的另一半来源：框架按 preferredEdgeOutsets 给段容器留边距）。
+// 本版只记录不改（返回 %orig），拿到"suggested / 默认返回 / 上限"三组数后再决定怎么收。
+- (NSDirectionalEdgeInsets)preferredEdgeOutsetsForLayoutMode:(long long)mode
+                                             suggestedOutsets:(NSDirectionalEdgeInsets)sug
+                                               maximumOutsets:(NSDirectionalEdgeInsets)mx {
+    NSDirectionalEdgeInsets o = %orig;
+    NSString *bid = WIBidOf(self);
+    if (bid) {
+        static long long sOMode = -99;
+        if (mode != sOMode) {
+            sOMode = mode;
+            WILog(@"OUTSETS mode=%lld orig=(T%.0f L%.0f B%.0f R%.0f) sug=(T%.0f L%.0f B%.0f R%.0f) max=(T%.0f L%.0f B%.0f R%.0f)",
+                  mode, o.top, o.leading, o.bottom, o.trailing,
+                  sug.top, sug.leading, sug.bottom, sug.trailing,
+                  mx.top, mx.leading, mx.bottom, mx.trailing);
+        }
+    }
+    return o;
 }
 
 // 药丸（最小态）视图：图标 + 计数（直接返回自己的紧凑视图，v1.1.0 实测药丸由 leading+trailing 拼成）
