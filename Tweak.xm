@@ -1,11 +1,11 @@
-// NotificationIslandPersist v1.2.75
-// v1.2.75 横屏常驻副岛（老板定版）：横屏时原生 aperture 不渲染我们的常驻岛（系统行为）
+// NotificationIslandPersist v1.2.91
+// 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
+// 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
+//
+// v1.2.75+ 横屏常驻副岛（老板定版）：横屏时原生 aperture 不渲染我们的常驻岛（系统行为）
 // → 自建小窗口补一个"副岛"：只显示 App 图标、位置=竖屏副岛那一点的屏幕物理坐标（不搬位）、
 // 图标跟随横屏方向转 ±90°；点击=跳 App+下岛，与竖屏完全一致。方向源 SpringBoard.
 // _frontMostAppOrientation、触发源 noteInterfaceOrientationChanged:（SOISM 全套实锤移植）。
-
-// 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
-// 打开对应 App 即下屏（KVO frontmostApplication）。注入目标：com.apple.springboard
 //
 // ============================ 路线（v1.0.4 实测坐实，勿改）============================
 // 直接实例化 SpringBoard 自带的原生原型 activity 元素：
@@ -119,10 +119,15 @@ static NSMutableDictionary<NSString *, NSNumber *> *WICounts = nil;    // bid ->
 static NSMutableDictionary<NSString *, UIView *> *WIPillViews = nil;   // bid -> 药丸视图
 static NSMutableDictionary<NSString *, UIImage *> *WIIconCache = nil;  // bid -> 图标缓存
 static NSMutableDictionary<NSString *, NSNumber *> *WILastMode = nil;  // bid -> 我们元素最后的 layoutMode（2=药丸主岛 0=压缩副岛 3=大窗）
-// v1.2.73：灵动岛卡片实测尺寸（71 real 探针实锤 407x112：黑卡=框架卡片，转场参数只报
-// 岛自身形态尺寸 37x37）。任何岛转场报大卡时更新；初值=实测值
+// v1.2.73：灵动岛卡片实测宽度（71 real 探针实锤 407x112：黑卡=框架卡片，转场参数只报
+// 岛自身形态尺寸 37x37）。任何岛转场报大卡时更新；初值=实测值。
+// v1.2.91：高度字段删除（只写不读的死变量；副岛假展开摆位只用宽度 WICardWidth）
 static CGFloat WICardWidth = 407.0;
-static CGFloat WICardHeight = 112.0;
+// ---------- 统一布局常量（v1.2.91：消灭散落魔数） ----------
+static const CGFloat WI_PILL_H    = 32.0;   // 药丸/段高（minimal、leading、trailing 统一）
+static const CGFloat WI_LAND_SIZE = 37.0;   // 横屏副岛窗口边长（= 原副岛小圆直径）
+static const CGFloat WI_PANEL_W   = 430.0;  // 竖屏物理面板宽（横屏落点 clamp 边界）
+static const CGFloat WI_PANEL_H   = 932.0;  // 竖屏物理面板高
 static BOOL WISBReady = NO;                                            // SB 启动稳定闸门
 static NSString *const kWIDelayKey = @"NotifIslandPersistDelay";       // 延迟秒数，默认 2.0（v1.2.8）
 
@@ -193,6 +198,10 @@ static void WIInvalidatePill(NSString *bid); // 前向声明
 static void WIUpdateLandscapeIsland(void);   // v1.2.75 横屏常驻副岛（前向声明：注册/下屏/旋转共用）
 // v1.2.75：横屏岛当前展示的 App（定义在文件前部——WICleanupPill 下屏清理路径在横屏模块之前）
 static NSString *WILandBid = nil;
+static NSString *WILandSlotBid = nil;        // v1.2.91：同 WILandBid 前移（下屏清理路径要摘槽）
+// v1.2.91 iOS16 闸门标志：%ctor 版本判定通过才置 YES。非 iOS16 时所有字典为空、
+// 本标志为 NO，注册/通知入口直接零动作（与"裸 return 不初始化"双保险，防 iOS17 安全模式）。
+static BOOL WIGateOpen = NO;
 
 // ---------- 跳转 App + 清零 ----------
 // v1.2.3：iOS 16 SBApplicationController 没有 launchApplicationWithIdentifier:suspended:（日志实锤
@@ -264,8 +273,6 @@ static UIImage *WIIconForBID(NSString *bid) {
 static NSMutableDictionary<NSString *, NSMutableArray<UIImageView *> *> *WIIconSlots = nil;
 static NSMutableSet<NSString *> *WIFetching = nil;   // 在途去重（主线程访问）
 static NSMutableSet<NSString *> *WIFailedBIDs = nil; // v1.2.24：图标获取失败名单（失败一次永久跳过，防每条消息重跑 LSApplicationProxy 全链路）
-// v1.2.28：微信发送人头像（bulletin primaryAttachment 文件路径）登记，bid -> path；取图 A 路优先读它
-static NSMutableDictionary<NSString *, NSString *> *WIAvatarPath = nil;
 // v1.2.49：大窗信息卡内容源（BBServer 入库时登记，主线程读写；不清账，下一条到来即覆盖）
 static NSMutableDictionary<NSString *, NSString *> *WILastMsg = nil;      // bid -> 最后一条消息内容
 static NSMutableDictionary<NSString *, NSDate *> *WILastMsgTime = nil;   // bid -> 最后一条消息到达时间
@@ -396,42 +403,14 @@ static UIImage *WIRenderIconFromAppIcon(id appIcon, NSString *bid) {
     return result;
 }
 
-//   每条路径单独打点（一次/每App，后台线程），失败能直接看出死在哪。
-// v1.2.8：v1.2.7 实机日志定案——仅 pathD 命中（ICON pathD ok / render ok variant=0），
-// pathA 双目标 no-respond、pathB 返回 23136 字节结构化数据非图片（头 05000000）、
-// v1.2.28：头像圆形裁切（微信发送人头像非圆角图，App 图标由渲染路径自带圆角，头像需自己裁）
-static UIImage *WICircleCropImage(UIImage *src) {
-    if (!src) return nil;
-    CGSize s = CGSizeMake(120, 120); // 32pt 显示 @3x 富余
-    UIGraphicsImageRendererFormat *fmt = [[UIGraphicsImageRendererFormat alloc] init];
-    fmt.opaque = NO;
-    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:s format:fmt];
-    return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        CGRect rc = CGRectMake(0, 0, s.width, s.height);
-        [[UIBezierPath bezierPathWithOvalInRect:rc] addClip];
-        [src drawInRect:rc];
-    }];
-}
-
-// pathC 连 iconFileNames 都拿不到，三条死路全部删除。
+// v1.2.8：v1.2.7 实机日志定案——仅 pathD 命中（ICON pathD ok / render ok variant=0）。
+// pathA（UIApplication 三参）双目标 no-respond、pathB 返回 23136 字节结构化数据非图片
+//（头 05000000）、pathC 连 iconFileNames 都拿不到，三条死路全部删除。
+// ⭐ v1.2.91：v1.2.28 的"通知附件头像"（头像 A 路 + WICircleCropImage）整体删除——老板实机
+// 确认此路从未取到图，但每条通知都要走 primaryAttachment KVC + 主线程登记 + 可能作废缓存
+// 重取，属纯空消 CPU。微信统一走下面的 App 图标路径（pathD = 唯一实机命中的路）。
 static UIImage *WIFetchIconSync(NSString *bid) {
     UIImage *img = nil;
-
-    // v1.2.28 A 路：通知附件头像（微信发送人头像替代 App 图标，老板需求）——
-    // bulletin primaryAttachment 的文件 URL 在通知到达时已登记到 WIAvatarPath；
-    // 读文件 + 圆形裁切，失败自动落到后面的 App 图标路径，零硬依赖
-    if (!img) {
-        NSString *ap = WIAvatarPath[bid];
-        if (ap) {
-            UIImage *av = [UIImage imageWithContentsOfFile:ap];
-            if (av) {
-                img = WICircleCropImage(av);
-                WILog(@"ICON pathA avatar ok bid=%@", bid);
-            } else {
-                WILog(@"ICON pathA avatar-load-fail bid=%@", bid);
-            }
-        }
-    }
 
     // D. SBIconController → iconModel（KVC 直取 _iconModel ivar）→ applicationIconForBundleIdentifier:
     //    → generateIconImageWithInfo: 渲染（唯一实机命中的路径）
@@ -497,6 +476,7 @@ static void WIFetchIconAsync(NSString *bid) {
 static char kWILeadingKey;  // 元素 -> leading 容器（v1.2.50 单实例复用）
 static char kWIForeignKey;  // v1.2.59 外来 provider 探测去重键（框架自行实例化、无我们 bid 标记的实例只打一条日志）
 static char kWITrailingKey; // 元素 -> trailing（计数）视图（v1.2.50 单实例复用，hidden+零宽表达无计数）
+static char kWITrailCountKey; // v1.2.91：trailing label -> 已渲染的计数值（布局热路径去重缓存）
 // v1.2.90：药丸态 leading 段宽 —— 框架经 sizeThatFitsSize:forProvidedView:inLayoutMode: 协商。
 // v1.2.89 日志 174 次实锤：药丸态框架【只问 LEAD / TRAIL，minimal 零次】→ 药丸宽度就是这两段之和；
 // 之前一直改 minimal 视图当然纹丝不动（"怎么改都不变窄"真凶）。原段宽 32（v1.2.51 复位值），
@@ -573,6 +553,26 @@ static NSString *WITimeString(NSDate *t) {
     return [fmt stringFromDate:t];
 }
 
+// ---------- v1.2.91 药丸字体 / 计数段宽度（老板定版 B） ----------
+// 计数段（trailing）宽度 = 数字实际渲染宽 —— 与 sizeThatFitsSize 协商同源。
+// 一位数比原固定 20 窄、三位数更宽，天然贴合"药丸宽度自适应"，不再靠魔数。
+static UIFont *WIPillFont(void) {
+    return [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
+}
+// v1.2.91 CPU：本函数在布局热路径（trailingView getter + sizeThatFits）每帧可能被调，
+// 文本没变就不重复做 Core Text 测量（v1.2.40"没变不动"纪律的延伸）
+static CGFloat WITrailWidthForText(NSString *text) {
+    if (![text length]) return 0.0;
+    static NSString *sLast = nil;
+    static CGFloat sLastW = 0.0;
+    if (sLast && [sLast isEqualToString:text]) return sLastW;
+    CGFloat w = ceil([text sizeWithAttributes:@{NSFontAttributeName: WIPillFont()}].width);
+    if (w < 8.0) w = 8.0;                     // 下限：单个数字/● 也要有可读宽度
+    sLast = [text copy];
+    sLastW = w;
+    return w;
+}
+
 // v1.2.55：收起瞬时归位终版——同步 frame 复位（异步写入=连锁转场=慢滑，v1.2.55 已实锤
 // 修死）。v1.2.53/54 的 removeAllAnimations/延迟补杀全部证伪拆除（老板定档：失败回调冗余删除）
 // v1.2.56：trailing 计数一并无动画钉回药丸尾段（紧贴 32 宽容器右侧）——修收起时计数
@@ -583,7 +583,7 @@ static NSString *WITimeString(NSDate *t) {
 static void WISnapToPill(UIView *v, UILabel *tlb) {
     [UIView performWithoutAnimation:^{
         CGRect f = v.frame;
-        f.size = CGSizeMake(WI_LEAD_PILL_W, 32);   // v1.2.90：药丸段宽 32→WI_LEAD_PILL_W（与框架协商一致）
+        f.size = CGSizeMake(WI_LEAD_PILL_W, WI_PILL_H);   // v1.2.90：药丸段宽 32→WI_LEAD_PILL_W（与框架协商一致）
         v.frame = f;
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
         if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
@@ -602,98 +602,50 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
         if (senderLb && !senderLb.hidden) senderLb.hidden = YES;
         if (tlb) {
             CGRect tf = tlb.frame;
-            tf.origin.x = WI_LEAD_PILL_W; tf.origin.y = 0;   // v1.2.90：紧贴收窄后的 leading 右缘
-            tf.size.width = 20; tf.size.height = 32;
+            tf.origin.x = WI_LEAD_PILL_W; tf.origin.y = 0;   // 紧贴收窄后的 leading 右缘
+            tf.size.width = WITrailWidthForText(tlb.text);   // v1.2.91 定版B：段宽随数字实际宽度
+            tf.size.height = WI_PILL_H;
             tlb.frame = tf;
             // v1.2.62：大窗态框架会经 _updateLabel:forLayoutMode: 把计数换成大号字体
             //（老板实锤"数字太大"），退出大窗时这里同步恢复药丸字体，防残留
-            UIFont *pillFont = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
+            UIFont *pillFont = WIPillFont();
             if (tlb.font != pillFont) tlb.font = pillFont;
             tlb.textAlignment = NSTextAlignmentLeft;
         }
     }];
 }
 
-// trailing：未读计数（等宽数字，紧凑自适应）
+// trailing：未读计数（v1.2.91 老板定版 B：宽 = 数字实际渲染宽，一位数比原固定 20 更窄）
 static UIView *WIBuildCountView(NSString *bid) {
     NSInteger count = [WICounts[bid] integerValue];
     if (count < 1) count = 1;
     NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
-    CGFloat w = 20.0 + ([text length] > 2 ? 12.0 : 0.0);
+    CGFloat w = WITrailWidthForText(text);
 
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, w, 32)];
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, w, WI_PILL_H)];
     lb.textColor = [UIColor whiteColor];
-    lb.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
+    lb.font = WIPillFont();
     lb.text = text;
     lb.tag = 99;
     lb.textAlignment = NSTextAlignmentLeft;
     return lb;
 }
 
-// ============ v1.2.87 药丸宽度自适应（老板定版）============
-// 图标尺寸仍由我们设定（20×20 常量 WI_PILL_ICON，不参与自适应）；
-// 药丸宽度不再写死，改由内容自然算出：
-//   icon-only : w = PAD_L + ICON + PAD_R
-//   带数字    : w = PAD_L + ICON + GAP + ceil(数字实际渲染宽) + PAD_R
-// 只留三个布局参数——要整体更紧/更松只动这三个数（不再有 22/46/58 魔数）
-static const CGFloat WI_PILL_PAD_L = 1.0;   // 图标左内边距
-static const CGFloat WI_PILL_PAD_R = 1.0;   // 数字右内边距
-static const CGFloat WI_PILL_GAP   = 2.0;   // 图标 ↔ 数字间距
-static const CGFloat WI_PILL_ICON  = 20.0;  // 图标边长（我们设定）
-
-static UIFont *WIPillFont(void) {
-    return [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
-}
-
-// 内容自然宽度：只依赖"是否显示数字 + 数字实际渲染宽度"
-static CGFloat WIPillWidthForText(NSString *text, BOOL showCnt) {
-    CGFloat w = WI_PILL_PAD_L + WI_PILL_ICON + WI_PILL_PAD_R;
-    if (showCnt && [text length] > 0) {
-        CGFloat tw = ceil([text sizeWithAttributes:@{NSFontAttributeName: WIPillFont()}].width);
-        w += WI_PILL_GAP + tw;
-    }
-    return w;
-}
-
-// 按内容重排药丸（build 后 / 数字变化 / mode 切换统一走这里 = 宽度永远跟内容一致）
-// 文字取 label 现值，调用方只管给 showCnt。注意：MIN/MAX 宏在本工程不可见，一律三元
-static void WIApplyPillGeometry(UIView *v, BOOL showCnt) {
-    if (!v) return;
-    UILabel *lb = (UILabel *)[v viewWithTag:99];
-    CGFloat w  = WIPillWidthForText(lb ? lb.text : nil, showCnt);
-    CGFloat lx = WI_PILL_PAD_L + WI_PILL_ICON + WI_PILL_GAP;
-    [UIView performWithoutAnimation:^{   // v1.2.58 预钉定版：无动画直写，视觉动画交给框架转场
-        CGRect f = v.frame;
-        if (fabs(f.size.width - w) > 0.5) { f.size.width = w; v.frame = f; }
-        UIImageView *iv = (UIImageView *)[v viewWithTag:101];
-        if (iv) iv.frame = CGRectMake(WI_PILL_PAD_L, 6, WI_PILL_ICON, WI_PILL_ICON);
-        UIView *dot = [v viewWithTag:102];
-        if (dot) dot.frame = CGRectMake(WI_PILL_PAD_L + (WI_PILL_ICON - 10.0) / 2.0,
-                                        6 + (WI_PILL_ICON - 10.0) / 2.0, 10, 10);
-        if (lb) {
-            CGFloat lw = w - lx - WI_PILL_PAD_R;
-            if (lw < 0) lw = 0;
-            lb.frame = CGRectMake(lx, 0, lw, 32);
-            lb.hidden = !showCnt;
-        }
-    }];
-}
-
-// minimal：图标+计数一体（药丸主体）
+// minimal：图标+计数一体（协议占位，框架从不询问尺寸，见 WIBuildPillView 说明）
 static UIView *WIBuildPillView(NSString *bid) {
     NSInteger count = [WICounts[bid] integerValue];
     if (count < 1) count = 1;
     NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
     // v1.2.41：主岛当且仅当 mode==2（日志实锤：注册后初始呈现是 mode=1，0/1/-1 全是副岛/隐藏）
     BOOL showCnt = WIPrefShowCount && ([WILastMode[bid] integerValue] == 2);
-    // v1.2.43：容器在 v1.2.41 基线上总共收窄 6pt（36→30 / 60→54 / 72→66，老板指示再收 4pt）。
-    // v1.2.44：再收 4pt——基线总共收 10pt（36→26 / 60→50 / 72→62，老板实测 6pt 还不够）。
-    // 图标 20px 大小不动；icon-only 态图标居中(x=3)，带数字态 x=6、数字紧贴(x=28)。
-    // v1.2.87（老板定版）：药丸宽度自适应——图标尺寸仍由我们设定(20×20)，
-    // 宽度改由"图标 + 数字实际渲染宽"自然算出，不再写死 22/46/58 三个魔数
-    CGFloat w = WIPillWidthForText(text, showCnt);
+    // ⭐ v1.2.91：本视图是【协议占位】——v1.2.90 日志实锤框架布局只询问 leading/trailing 两段，
+    // minimal 零次命中 → 屏幕上那层黑药丸不是它画的，它的宽度也上不了屏。因此：
+    //   · 不再做 v1.2.87 的"内容自适应宽度"（算出来也没人用，纯空转，已整体删除）；
+    //   · 宽度给固定占位值，仅保证万一某过渡态真被显示时形状正确。
+    // 药丸宽度的唯一权威 = sizeThatFitsSize 对 leading/trailing 的协商（见该实现）。
+    CGFloat w = 22.0;   // 图标 20 + 左右各 1pt
 
-    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 32)];
+    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, WI_PILL_H)];
     // v1.2.58 图标跳变/变扁根因（老板实锤"大窗变小窗图标先变长变扁再回原大小，之前一直就有"）：
     // 这层自绘黑底从 v1.2.0 就在——框架胶囊转场（收/展）会把段内容按中间几何拉伸布局，
     // 第二层不透明黑底被拉成扁宽条再弹回 = 视觉上"变长变扁"，图标跟着跳。胶囊本身就是
@@ -703,9 +655,8 @@ static UIView *WIBuildPillView(NSString *bid) {
     container.clipsToBounds = NO;
     container.userInteractionEnabled = YES;
 
-    CGFloat x = WI_PILL_PAD_L;   // v1.2.87：图标左内边距（两种态一致 → 切态图标不位移）
     // UIImageView 恒建（tag=101，槽位登记）：getter 零重活，图标后台到位后自动刷图（v1.2.2）
-    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(x, 6, WI_PILL_ICON, WI_PILL_ICON)];
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(1, 6, 20, 20)];
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.clipsToBounds = YES;
@@ -713,20 +664,16 @@ static UIView *WIBuildPillView(NSString *bid) {
     [container addSubview:iv];
     WIRegisterIconSlot(bid, iv);
     if (!iv.image) {
-        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(x + (WI_PILL_ICON - 10.0) / 2.0, 6 + (WI_PILL_ICON - 10.0) / 2.0, 10, 10)];
+        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(6, 11, 10, 10)];
         dot.backgroundColor = [UIColor systemBlueColor];
         dot.layer.cornerRadius = 5;
         dot.clipsToBounds = YES;
         dot.tag = 102;                 // 占位蓝点，图标到位后隐藏
         [container addSubview:dot];
     }
-    x = WI_PILL_PAD_L + WI_PILL_ICON + WI_PILL_GAP;   // v1.2.87：数字起点=图标右缘+间距（自适应）
-
     // v1.2.41：label 恒建（hidden 控制显隐）——修构建时序 bug：注册后初始呈现 mode=1（非 2），
     // 旧版此时不建 label，后来切主岛(2)时 WIUpdatePillForMode 找不到 label → 大岛想显示数字也没得显示
-    CGFloat lw = w - x - WI_PILL_PAD_R;
-    if (lw < 0) lw = 0;
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, lw, 32)];   // v1.2.87：宽=内容自然宽
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(23, 0, 20, WI_PILL_H)];
     lb.textColor = [UIColor whiteColor];
     lb.font = WIPillFont();
     lb.text = text;
@@ -737,14 +684,13 @@ static UIView *WIBuildPillView(NSString *bid) {
     return container;
 }
 
+// v1.2.91：minimal 视图不上屏（框架只询问 leading/trailing 段）→ 本函数只刷文本，不再做
+// 宽度重排。药丸宽度 = sizeThatFitsSize 对 LEAD/TRAIL 协商 + 计数段 getter 现值决定。
 static void WIUpdatePill(NSString *bid) {
     UIView *v = WIPillViews[bid];
     if (!v) return;
     UILabel *lb = (UILabel *)[v viewWithTag:99];
     if (lb) lb.text = [NSString stringWithFormat:@"%ld", (long)[WICounts[bid] integerValue]];
-    // v1.2.87：数字变化 → 宽度按内容重算（9→10 由一位变两位，自适应核心）
-    // showCnt 沿用 label 现显隐态（本函数可能不在主线程被调，少读一次状态字典更稳）
-    WIApplyPillGeometry(v, lb ? !lb.hidden : NO);
 }
 
 // v1.2.41 主/副岛判定（v1.2.39 日志实锤纠错）：
@@ -755,10 +701,9 @@ static void WIUpdatePill(NSString *bid) {
 static void WIUpdatePillForMode(NSString *bid, long long mode) {
     UIView *v = WIPillViews[bid];
     if (!v) return;
-    BOOL showCnt = WIPrefShowCount && (mode == 2);
-    // v1.2.87（老板定版）：宽度自适应——统一走 WIApplyPillGeometry，与 WIBuildPillView 同源，
-    // 切态/数字变化都不会出现"宽度与内容不一致"
-    WIApplyPillGeometry(v, showCnt);
+    // v1.2.91：minimal 视图仅协议占位（不上屏）→ 只同步计数 label 显隐，宽度归框架协商
+    UILabel *lb = (UILabel *)[v viewWithTag:99];
+    if (lb) lb.hidden = !(WIPrefShowCount && mode == 2);
 }
 
 // ---------- 前台 App 监听 ----------
@@ -778,6 +723,7 @@ static NSString *WIFrontmostBundleID(void) {
 static void WIRegisterPill(NSString *bid) {
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
+            if (!WIGateOpen) return;   // v1.2.91 非 iOS16 零动作（双保险）
             if (!WIApertureVC) { WILog(@"WIRegister: no aperture VC, abort"); return; }
             if (WIAssertions[bid]) {
                 // v1.2.46：死元素检测——用户划掉药丸后框架走自己的通道拆元素（不走我们能
@@ -874,9 +820,14 @@ static void WICleanupPillState(NSString *bid) {
     [WILeadViews removeObjectForKey:bid];   // v1.2.51：leading 容器登记同步清
     [WILastMode removeObjectForKey:bid];
     [WICounts removeObjectForKey:bid];
+    // ⭐ v1.2.91 泄漏/无用功修复：图标槽位一并摘除——否则死视图被槽位数组强引用，每划掉/
+    // 下岛一次泄漏一组视图（药丸图标 + leading 图标 + 横屏图标），且后台取图回调到位后还会
+    // 给已下屏的视图刷图（纯无用功）。视图本体由 superview 释放链自然回收。
+    [WIIconSlots removeObjectForKey:bid];
     WILog(@"CLEANED pill bid=%@", bid);
     // v1.2.75：下岛/划掉/打开 App 同步收横屏岛（下岛语义与竖屏一致）——异步重排，
     // 避免在本函数（invalidate 同步路径）里重入 pick 下一个 bid
+    if (WILandSlotBid && [WILandSlotBid isEqualToString:bid]) WILandSlotBid = nil;  // v1.2.91 摘横屏槽登记
     if (WILandBid && [WILandBid isEqualToString:bid]) {
         WILandBid = nil;
         dispatch_async(dispatch_get_main_queue(), ^{ WIUpdateLandscapeIsland(); });
@@ -958,22 +909,17 @@ static UIWindow *WILandWindow = nil;
 static UIView *WILandCapsule = nil;         // 37x37 黑底圆胶囊（副岛小圆尺寸）
 static UIImageView *WILandIconView = nil;   // 24x24 App 图标（唯一内容）
 static UIView *WILandDotView = nil;         // 图标未到位时的蓝点占位（tag=102，复用自动隐藏机制）
-static NSString *WILandSlotBid = nil;       // 图标槽位登记在哪个 bid 名下（换 bid 要摘旧槽）
-// ⭐ v1.2.82 横屏岛落点 = 【物理面板坐标】（彻底消灭 fo3/fo4 分支与坐标系乱象）：
-//   实证链：v1.2.77 center={247,22} → 物理正好落摄像头挖孔上被挡半截（挖孔区 x≈152~278）
-//   → NIP 的 window（挂 SBSystemApertureWindowScene）坐标系【恒 = 竖屏物理面板 430x932、
-//   原点左上、横屏不旋转】，center 设 (x,y) 即物理 (x,y)，fo3/fo4 共用同一位置。
-//   v1.2.80 公式方向本对（老板实测 921/382→左上角 ✓）但把 landscapeTopInset 当"距右"、
-//   landscapeRightInset 当"距底"用（语义与名字拧 180°）；v1.2.81 又改反 cx → 同一坐标
-//   位置漂移 = "乱"根因。现在直接物理坐标，数字 = 竖幅截图逻辑坐标 /3 直读。
-// 默认值 (318, 30) = 老板绿圈 IMG_5926 实测正确位（横屏挖孔右侧、原生 minimal 副岛位）。
+// ⭐ v1.2.91 横屏落点汇总（演进定版，历史坑全在此）：
+//   · 落点语义 = "横屏原生 minimal 副岛位"（顶部右侧、挖孔右方），老板绿圈实测 (318, 30)；
+//     不是"竖屏副岛旋转后的点"（那在左边缘）。设置页 landscapeX/Y 可调（clamp 在面板内）。
+//   · 坐标系 = 物理面板（竖屏 430x932、原点左上）。v1.2.76"存竖屏 window 坐标"= "跳两下"
+//     根因（横屏下 window 轴互换 390x844→844x390）；v1.2.80/81 的 inset 语义拧 180° =
+//     "坐标乱"根因——均已修，现直接物理坐标（数字 = 竖幅截图逻辑坐标 /3 直读）。
+//   · v1.2.83 起改为【坐标空间闭环换算】(见 WILandPlaceWindow)：目标点定义在
+//     UIScreen.fixedCoordinateSpace，show 时经 convertPoint 折算 → 宿主 scene 转不转都收敛
+//     到同一物理点（方向锁开 + App 强制旋转不再乱跑）。抓帧方案已删（曾是死代码）。
 static CGFloat WILandX = 318.0;   // 图标中心距屏幕物理左缘（0~430，向右，竖屏面板 x 轴）
 static CGFloat WILandY = 30.0;    // 图标中心距屏幕物理顶缘（0~932，向下，竖屏面板 y 轴）
-// 竖屏副岛位置，存【物理固定坐标系】（UIScreen.fixedCoordinateSpace，永随屏幕物理朝向，
-// 不随界面方向变）。v1.2.76 根因修复：旧版存的是"竖屏 window 坐标系"的值，横屏下 window
-// 坐标系已轴互换(390x844→844x390)，拿旧坐标设 frame → 每次重排都算出不同物理点 = 老板实锤
-// 的"跳两下"。统一到固定坐标系后：不管重算多少次、也不管当前横竖屏，转回当前坐标系得到的
-// 永远是同一个物理点 → 根本不会跳（不是"跳了再锁回来"的补丁）。
 // v1.2.77 老板定版（IMG_5919 绿圈）：横屏目标点不再是"竖屏副岛旋转后的物理点"（那在左边缘），
 // 而是"横屏原生 minimal 岛的位置 = 顶部居中"。抓帧代码随目标点变更一并删除（死代码）。
 
@@ -1048,7 +994,8 @@ static void WILandPlaceWindow(void) {
                                            toCoordinateSpace:w];
     // 窗口自身无 transform（transform 在胶囊上）→ 局部轴与父轴平行，center 平移
     // (local-18.5) 即让局部中心对准目标物理点，一次收敛（宿主旋转由 convertPoint 折算）
-    w.center = CGPointMake(w.center.x + (local.x - 18.5), w.center.y + (local.y - 18.5));
+    const CGFloat half = WI_LAND_SIZE / 2.0;
+    w.center = CGPointMake(w.center.x + (local.x - half), w.center.y + (local.y - half));
     // ⭐ 宿主实际旋转角探测：窗口 x 轴在物理空间的方位角。宿主恒竖屏=0；方向锁开被
     // App 强制转=±90°。胶囊方向补偿 = 原逻辑角度 - hostAngle，宿主已转的部分不再双转。
     CGPoint a0 = [w convertPoint:CGPointZero toCoordinateSpace:scr.fixedCoordinateSpace];
@@ -1080,7 +1027,7 @@ static void WILandEnsureWindow(void) {
     // ⚠️ 窗口只做 37x37（跟副岛小圆同尺寸），绝不铺满全屏：全屏透明 window 只要
     // userInteractionEnabled=YES 就会在 hit-test 里吞掉整个屏幕的触摸（app 点不动）。
     // 我们只要那一个小圆可点 → 窗口框=小圆框，触摸拦截范围与视觉范围完全重合。
-    UIWindow *w = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 37, 37)];
+    UIWindow *w = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, WI_LAND_SIZE, WI_LAND_SIZE)];
     w.windowScene = WILandHostScene();
     w.windowLevel = UIWindowLevelStatusBar + 100.0;   // SOISM 实锤层级（1100，盖得住前台 App）
     w.backgroundColor = [UIColor clearColor];
@@ -1090,9 +1037,9 @@ static void WILandEnsureWindow(void) {
     rvc.view.backgroundColor = [UIColor clearColor];
     w.rootViewController = rvc;
 
-    WILandCapsuleButton *cap = [[WILandCapsuleButton alloc] initWithFrame:CGRectMake(0, 0, 37, 37)];
+    WILandCapsuleButton *cap = [[WILandCapsuleButton alloc] initWithFrame:CGRectMake(0, 0, WI_LAND_SIZE, WI_LAND_SIZE)];
     cap.backgroundColor = [UIColor blackColor];
-    cap.layer.cornerRadius = 18.5;
+    cap.layer.cornerRadius = WI_LAND_SIZE / 2.0;
     cap.clipsToBounds = YES;
     cap.wiTapBlock = ^{
         NSString *b = WILandBid;
@@ -1101,10 +1048,10 @@ static void WILandEnsureWindow(void) {
         WILaunchApp(b);
         WILandHide();
     };
-    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(6.5, 6.5, 24, 24)];
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((WI_LAND_SIZE - 24.0) / 2.0, (WI_LAND_SIZE - 24.0) / 2.0, 24, 24)];
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.clipsToBounds = YES;
-    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(13.5, 13.5, 10, 10)];
+    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake((WI_LAND_SIZE - 10.0) / 2.0, (WI_LAND_SIZE - 10.0) / 2.0, 10, 10)];
     dot.backgroundColor = [UIColor systemBlueColor];
     dot.layer.cornerRadius = 5;
     dot.clipsToBounds = YES;
@@ -1137,13 +1084,14 @@ static void WIUpdateLandscapeIsland(void) {
         // 布局铁律：transform 下不用 frame setter → window 用 bounds+center 显式赋值。
         CGFloat cx = WILandX;
         CGFloat cy = WILandY;
-        // clamp 防冲出物理面板（调数字手滑也不消失；不用 MIN/MAX 宏——CI 编译单元不可见）
-        cx = cx < 18.5 ? 18.5 : (cx > 430.0 - 18.5 ? 430.0 - 18.5 : cx);
-        cy = cy < 18.5 ? 18.5 : (cy > 932.0 - 18.5 ? 932.0 - 18.5 : cy);
+        // clamp 防冲出物理面板（调数字手滑也不消失）
+        const CGFloat half = WI_LAND_SIZE / 2.0;
+        cx = cx < half ? half : (cx > WI_PANEL_W - half ? WI_PANEL_W - half : cx);
+        cy = cy < half ? half : (cy > WI_PANEL_H - half ? WI_PANEL_H - half : cy);
         WILandX = cx; WILandY = cy;   // 回写 clamp 结果，place 用同一组值
-        WILandWindow.bounds = CGRectMake(0, 0, 37.0, 37.0);
-        WILandCapsule.bounds = CGRectMake(0, 0, 37.0, 37.0);
-        WILandCapsule.center = CGPointMake(18.5, 18.5);
+        WILandWindow.bounds = CGRectMake(0, 0, WI_LAND_SIZE, WI_LAND_SIZE);
+        WILandCapsule.bounds = CGRectMake(0, 0, WI_LAND_SIZE, WI_LAND_SIZE);
+        WILandCapsule.center = CGPointMake(half, half);
         WILandWindow.hidden = NO;            // 先显示再定位：换算基于真实挂载几何
         WILandPlaceWindow();                 // 闭环定位 + 胶囊方向（含宿主翻转补偿）
         // 图标：只读缓存（主线程零 IO）；换 bid 时把旧槽位摘掉，防止别的 App 图标刷到本视图
@@ -1270,81 +1218,39 @@ static void WIUpdateLandscapeIsland(void) {
     });
 }
 
-// ============ v1.2.88 药丸尺寸协商（老板定版"只包住图标"）============
+// ============ v1.2.88/90 药丸尺寸协商（老板定版"只包住图标"）============
 // 根因（dump 实锤 SBPrototypeAdvancedActivityElementViewProvider.h:40）：
 // 段容器宽度【不由我们 view 的 frame 决定】，而是框架经 SAUILayoutSpecifying 的
 // sizeThatFitsSize:forProvidedView:inLayoutMode: 询问元素"这个 view 想多大"。
-// 旧版从未实现本方法 → 走默认实现（按框架建议尺寸 + sensor 区下限给宽）→ 我们 22pt 的
-// 内容被塞进更宽的胶囊里、两侧多出黑边 = 老板看到的"图标两侧有余量 / 透明视图撑宽"。
-// v1.2.90 修正（真凶定位）：日志实锤框架只问 LEAD/TRAIL、minimal 零次 → 药丸宽度是两段之和，
-// 收紧目标改为 leading/trailing 段；大窗(3)与其它 view 一律返回原值（卡片布局归框架，不碰）。
-// 日志 PILLSIZE 记录框架问的是哪个 view、suggested/orig/want 三个数，用于确认协商是否真被调用。
+// v1.2.90 真凶定位（日志实锤框架只问 LEAD/TRAIL、minimal 零次）：药丸宽度 = 两段之和。
+//   · leading 段  → 返回 WI_LEAD_PILL_W（图标 24 + 左右各 1pt）
+//   · trailing 段 → 返回计数文本实际渲染宽（v1.2.91 老板定版 B；无计数/隐藏 = 0）
+//   · 大窗(3)与其它 view 一律返回原值（卡片布局归框架，不碰）
+// v1.2.91 加固：① 删掉 PILLSIZE 诊断打点（使命完成——本方法每帧被调，格式化+落盘纯浪费）；
+//   ② 视图一律经 associated object 取（线程安全），不再读 WIPillViews 状态字典——本回调线程
+//   不受控，跨线程读写可变字典是 v1.2.40 实锤过的安全模式根因；
+//   ③ 删掉已证伪的 minimal 自适应分支（框架从不询问它）。
 - (CGSize)sizeThatFitsSize:(CGSize)suggested forProvidedView:(UIView *)v inLayoutMode:(long long)mode {
+    (void)suggested;                       // 框架建议尺寸不参与决策（我们按内容返宽）
     CGSize orig = %orig;
-    NSString *bid = WIBidOf(self);
-    if (!bid) return orig;
-    UIView *pill = WIPillViews[bid];
-    if (!pill) return orig;
     UIView *lead = objc_getAssociatedObject(self, &kWILeadingKey);
     UILabel *trail = objc_getAssociatedObject(self, &kWITrailingKey);
-    int wcode = (v == pill) ? 1 : ((v == lead) ? 2 : ((v == trail) ? 3 : 4));
-    const char *who = (wcode == 1) ? "PILL" : ((wcode == 2) ? "LEAD" : ((wcode == 3) ? "TRAIL" : "OTHER"));
-    BOOL showCnt = WIPrefShowCount && (mode == 2);
-    UILabel *lb = (UILabel *)[pill viewWithTag:99];
-    CGFloat want = WIPillWidthForText(lb ? lb.text : nil, showCnt);
-    // 去重打点（本方法可能每帧被调；mode / 被问 view / 默认原值 任一变化才记一条）
-    // v1.2.89：去重键加上 orig（框架默认返回），这样"默认返回变没变"也能看到
-    static long long sPSMode = -99; static CGFloat sPSWant = -1; static int sPSWho = -1; static CGFloat sPSOrigW = -1;
-    if (mode != sPSMode || wcode != sPSWho || fabs(want - sPSWant) > 0.5 || fabs(orig.width - sPSOrigW) > 0.5) {
-        sPSMode = mode; sPSWant = want; sPSWho = wcode; sPSOrigW = orig.width;
-        WILog(@"PILLSIZE who=%s mode=%lld suggested=%.0fx%.0f orig=%.0fx%.0f want=%.1f bid=%@",
-              who, mode, suggested.width, suggested.height, orig.width, orig.height, want, bid);
-    }
-    // ================= v1.2.90 核心修复 =================
-    // v1.2.89 日志实锤（174 次）：药丸态框架【只问 LEAD / TRAIL，minimal(PILL) 零次】→
-    // 药丸宽度 = leading 段 + trailing 段之和；之前一直改 minimal 视图当然纹丝不动
-    //（"怎么改都不变窄"的真凶）。且 suggested=DBL_MAX、框架默认返回 orig=0x0（= "你随意"）
-    // → 我们返回多少，段宽就是多少。
-    CGFloat hh = (orig.height > 1.0) ? orig.height : 32.0;   // 高度返 0 框架无所适从，兜底容器高
+    if (!lead && !trail) return orig;      // 非我们的元素：完全沿用框架默认实现
+    CGFloat hh = (orig.height > 1.0) ? orig.height : WI_PILL_H;   // 高度返 0 框架无所适从
     if (mode == 2) {
-        if (wcode == 2) {
-            return CGSizeMake(WI_LEAD_PILL_W, hh);           // leading 段：图标 24 + 左右各 1pt
+        if (v == lead) return CGSizeMake(WI_LEAD_PILL_W, hh);
+        if (v == (UIView *)trail) {        // 计数段：数字实际渲染宽（隐藏/无文本 = 0）
+            if (trail.hidden || ![trail.text length]) return CGSizeMake(0.0, hh);
+            return CGSizeMake(WITrailWidthForText(trail.text), hh);
         }
-        if (wcode == 3) {                                    // trailing 段：计数实际渲染宽（无计数=0）
-            UILabel *tlb = (UILabel *)trail;
-            if (!tlb || tlb.hidden) return CGSizeMake(0.0, hh);
-            CGFloat tw = ceil([tlb.text sizeWithAttributes:@{NSFontAttributeName: tlb.font}].width);
-            if (tw < 6.0) tw = 6.0;
-            return CGSizeMake(tw, hh);
-        }
-    }
-    // minimal pill（当前框架不询问，保留兜底：万一某些过渡态启用）
-    if (wcode == 1 && mode != 3 && want >= 18.0 && orig.width > want) {
-        return CGSizeMake(want, hh);
     }
     return orig;
 }
 
-// v1.2.89：段边距协商打点（参考插件 PerfectDynamiclsland 也实现了本方法 → 它可能是
-// 药丸整体宽度的另一半来源：框架按 preferredEdgeOutsets 给段容器留边距）。
-// 本版只记录不改（返回 %orig），拿到"suggested / 默认返回 / 上限"三组数后再决定怎么收。
-- (NSDirectionalEdgeInsets)preferredEdgeOutsetsForLayoutMode:(long long)mode
-                                             suggestedOutsets:(NSDirectionalEdgeInsets)sug
-                                               maximumOutsets:(NSDirectionalEdgeInsets)mx {
-    NSDirectionalEdgeInsets o = %orig;
-    NSString *bid = WIBidOf(self);
-    if (bid) {
-        static long long sOMode = -99;
-        if (mode != sOMode) {
-            sOMode = mode;
-            WILog(@"OUTSETS mode=%lld orig=(T%.0f L%.0f B%.0f R%.0f) sug=(T%.0f L%.0f B%.0f R%.0f) max=(T%.0f L%.0f B%.0f R%.0f)",
-                  mode, o.top, o.leading, o.bottom, o.trailing,
-                  sug.top, sug.leading, sug.bottom, sug.trailing,
-                  mx.top, mx.leading, mx.bottom, mx.trailing);
-        }
-    }
-    return o;
-}
+// v1.2.91：v1.2.89 的 preferredEdgeOutsetsForLayoutMode:suggestedOutsets:maximumOutsets:
+// 打点方法整体删除——它当时只为采集段边距数据（返回 %orig，纯记录不改）。药丸宽度已由
+// sizeThatFitsSize 协商解决，探针使命完成；删除后框架自动回落原生实现，行为与 %orig 一致
+//（v1.2.89 日志实锤 OUTSETS 无异常，未发现需要介入的边距来源）。
 
 // 药丸（最小态）视图：图标 + 计数（直接返回自己的紧凑视图，v1.1.0 实测药丸由 leading+trailing 拼成）
 // 注意：本 getter 每帧布局都会被调（日志实测每秒几十次），里面严禁做日志/IO/系统调用
@@ -1417,21 +1323,34 @@ static void WIUpdateLandscapeIsland(void) {
         objc_setAssociatedObject(self, &kWITrailingKey, lb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (!showCnt) {
-        CGRect f = lb.frame;
-        if (!lb.hidden) lb.hidden = YES;
-        if (f.size.width != 0) { f.size.width = 0; lb.frame = f; }
+        // 隐藏态：清缓存键（恢复显示时必然重建），hidden + 零宽表达
+        objc_setAssociatedObject(lb, &kWITrailCountKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!lb.hidden || lb.frame.size.width != 0) {
+            lb.hidden = YES;
+            CGRect hf = lb.frame;
+            if (hf.size.width != 0) { hf.size.width = 0; lb.frame = hf; }
+        }
         return lb;
     }
-    // v1.2.46：显隐权威=实时 mode 判定，走到这里必然该显示
+    // ⭐ v1.2.91 CPU：本 getter 每帧被布局调（每秒几十次）。计数与显隐都没变 → 直接返回，
+    // 跳过 stringWithFormat + Core Text 测量 + frame 写（v1.2.40"没变不动"纪律的延伸）。
+    // 缓存键 = 已渲染的计数值；隐藏态会清空，所以恢复显示时必然重建。
+    NSInteger count = [WICounts[bid] integerValue];
+    if (count < 1) count = 1;
+    NSNumber *cached = objc_getAssociatedObject(lb, &kWITrailCountKey);
+    if (cached && [cached integerValue] == count && !lb.hidden) return lb;
     if (lb.hidden) lb.hidden = NO;
-    CGRect f = lb.frame;
-    // v1.2.53：28 加宽实验失败（大窗计数反而消失，框架对 trailing 宽度敏感），回退恒 20
-    if (fabs(f.size.width - 20) > 0.5) { f.size.width = 20; lb.frame = f; }
-    // v1.2.40 CPU 优化：本 getter 每帧布局被调（每秒几十次），文本没变就不 setText
-    //（UILabel.text setter 内部有相等比较但仍走 ObjC 消息+字符串比较，重复设置纯浪费）
-    NSString *t = ([bid isEqualToString:@"unknown"]) ? @"●" :
-                  [NSString stringWithFormat:@"%ld", (long)MAX(1, (long)[WICounts[bid] integerValue])];
+    NSString *t = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
     if (![lb.text isEqualToString:t]) lb.text = t;
+    // v1.2.91 定版B：药丸态(2)宽度 = 数字实际渲染宽（一位数比原固定 20 更窄），与
+    // sizeThatFits 协商同源；大窗态(3)的落点/宽度由转场回调与 _updateLabel: 专门摆位
+    //（贴时间行右缘），本 getter 不接管几何，免与它们互相覆盖。
+    if (liveMode == 2) {
+        CGFloat tw = WITrailWidthForText(t);
+        CGRect f = lb.frame;
+        if (fabs(f.size.width - tw) > 0.5) { f.size.width = tw; lb.frame = f; }
+    }
+    objc_setAssociatedObject(lb, &kWITrailCountKey, @(count), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return lb;
 }
 
@@ -1456,7 +1375,7 @@ static void WIUpdateLandscapeIsland(void) {
         UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
         if (timeLb) { tlb.textColor = timeLb.textColor; tlb.alpha = timeLb.alpha; }
     } else {
-        UIFont *pf = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
+        UIFont *pf = WIPillFont();
         if (tlb.font != pf) tlb.font = pf;
         tlb.textAlignment = NSTextAlignmentLeft;
         tlb.textColor = [UIColor whiteColor];
@@ -1520,10 +1439,10 @@ static void WIUpdateLandscapeIsland(void) {
         // 小岛/药丸/被压态最高仅 39（133x39、170x39、159x37、37x37），门槛取 100x60 余量充足
         BOOL bigCard = (s.width >= 100.0 && s.height >= 60.0);
         if (WILiveMode(self) == 3 && bigCard) {
-            // v1.2.73：卡片实测尺寸记录（71 real 探针实锤 407x112=黑卡真身）——副岛假展开
-            // 摆位要用卡尺寸，参数只报 37x37 不可信，任何岛报大卡时更新全局
+            // v1.2.73：卡片实测宽度记录（黑卡真身 407x112）——副岛假展开摆位要用卡宽，
+            // 参数只报 37x37 不可信，任何岛报大卡时更新全局
+            //（v1.2.91：高度只写不读，字段已删）
             WICardWidth = s.width;
-            WICardHeight = s.height;
             CGRect f = v.frame;
             f.size = s;
             // v1.2.67（老板定版"直接让容器原点不要变"）：展开时把容器原点一并钉死左上角。
@@ -1805,23 +1724,13 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     id r = %orig;
     @try {
         NSString *bid = WIStrSel(bulletin, @"sectionID");
-        // v1.2.28：微信发送人头像捕获——iOS16 BBBulletin 无 avatar 字段（runtime dump 实锤，
-        // BBContact 只有 handle/displayName），头像走通知附件通道（BBAttachmentMetadata.URL，
-        // 通知中心圆形头像同源）。这里读 primaryAttachment 的文件 URL 登记，取图时 A 路优先。
-        // 注意：本回调在后台线程（v1.2.24 纪律），登记动作全部收口主线程。
-        // v1.2.48：bulletinID/ctx 两个取值随重复打点一并删除（只为已删日志服务的死变量）
-        NSURL *attURL = nil; NSString *attType = nil;
         // v1.2.49：消息内容捕获——BBContent {title, subtitle, message}（dump 实锤），
-        // 微信 title=发送人、message=正文；大窗信息卡下行显示用
+        // 微信 title=发送人、message=正文；大窗信息卡下行显示用。
+        // ⭐ v1.2.91：v1.2.28 的 primaryAttachment 头像捕获整段删除——老板实机确认该路从未
+        // 取到图，但每条通知都要多走 primaryAttachment KVC + 主线程登记，属纯空消 CPU。
         NSString *msgText = nil;
         NSString *senderText = nil;   // v1.2.56：发送人（BBContent.title，微信=发送人昵称）
         @try {
-            id pa = [bulletin valueForKey:@"primaryAttachment"];
-            if (pa) {
-                attType = WIStrSel(pa, @"uniformType");
-                id u = [pa valueForKey:@"URL"];
-                if ([u isKindOfClass:[NSURL class]]) attURL = u;
-            }
             id content = [bulletin valueForKey:@"content"];
             if (content) {
                 id m = [content valueForKey:@"message"];
@@ -1844,16 +1753,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
             if (WIPrefLogging) WILog(@"BULLETIN msg len=%ld bid=%@ first=%@",
                                      (long)[msgText length], bid,
                                      [msgText length] ? [msgText substringToIndex:MIN((NSUInteger)20, [msgText length])] : @"-");
-            if (attURL.isFileURL && [attURL path].length) {
-                BOOL changed = ![WIAvatarPath[bid] isEqualToString:[attURL path]];
-                WIAvatarPath[bid] = [attURL path];
-                if (changed && WIIconCache[bid]) { // 已有 App 图标缓存 → 作废改走头像 A 路
-                    WIIconCache[bid] = nil;
-                    [WIFailedBIDs removeObject:bid];
-                    WIFetchIconAsync(bid);
-                }
-                WILog(@"BULLETIN attach bid=%@ type=%@ path=%@", bid, attType, [attURL path]);
-            }
             WINotificationArrived(bid, YES);
         });
     } @catch (id e) { WILog(@"BBServer addBulletin exception: %@", e); }
@@ -1957,7 +1856,9 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // （SBPrototypeAdvancedActivityElementViewProvider + registerElement:）。iOS17 上 aperture
     // 框架协议已变——注册进去的裸 provider 实例会被框架调到它没实现的方法 → unrecognized
     // selector → SB 启动即崩进安全模式。非 iOS16：完全不装配（装了=没装，绝不崩）。
-    // Logos %hook 对不存在的类自动跳过、空字典消息全部 no-op，此处 return 后剩余 hook 均空转。
+    // v1.2.91 双保险：除本 return 外，另设全局 WIGateOpen（下方状态就绪后才置 YES）——
+    // 注册/通知入口先判闸门；非 iOS16 时即便 Logos 对同名类装上了 hook 也只是空转，
+    // 绝不触碰系统状态（"装了=没装"名副其实）。
     NSOperatingSystemVersion wiOSV = [[NSProcessInfo processInfo] operatingSystemVersion];
     if (wiOSV.majorVersion != 16) {
         NSLog(@"[NIP] iOS %lld detected — tweak is iOS16-only, staying inert to avoid safe mode",
@@ -1974,15 +1875,15 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIFetching   = [NSMutableSet set];
     WIFailedBIDs = [NSMutableSet set];
     WILastMode   = [NSMutableDictionary dictionary];
-    WIAvatarPath = [NSMutableDictionary dictionary];
     WILastMsg = [NSMutableDictionary dictionary];     // v1.2.49 大窗信息卡内容源
     WILastSender = [NSMutableDictionary dictionary];  // v1.2.56 发送人
     WILeadViews = [NSMutableDictionary dictionary];   // v1.2.51 bid -> leading 容器登记（事件驱动同步用）
     WILastMsgTime = [NSMutableDictionary dictionary];
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
+    WIGateOpen = YES;   // v1.2.91：全部状态就绪 → 开闸（非 iOS16 在上方已 return，闸门保持关闭）
     WIReadPrefs();
-    WILog(@"=== NotificationIslandPersist v1.2.85 loaded, springboard pid=%d ===", getpid());
+    WILog(@"=== NotificationIslandPersist v1.2.91 loaded, springboard pid=%d ===", getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landX=%.1f landY=%.1f logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
           WILandX, WILandY, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
