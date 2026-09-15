@@ -635,7 +635,9 @@ static UIView *WIBuildPillView(NSString *bid) {
     // v1.2.44：再收 4pt——基线总共收 10pt（36→26 / 60→50 / 72→62，老板实测 6pt 还不够）。
     // 图标 20px 大小不动；icon-only 态图标居中(x=3)，带数字态 x=6、数字紧贴(x=28)。
     BOOL wide = [text length] > 2;
-    CGFloat w = showCnt ? (wide ? 62.0 : 50.0) : 26.0;
+    // v1.2.86：药丸整体再收 4pt（62→58 / 50→46 / 26→22，老板实机"宽了一点"）
+    // 带数字态靠收紧左右内边距实现，数字区宽度仍保 18pt（两位数字不截断）
+    CGFloat w = showCnt ? (wide ? 58.0 : 46.0) : 22.0;
 
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 32)];
     // v1.2.58 图标跳变/变扁根因（老板实锤"大窗变小窗图标先变长变扁再回原大小，之前一直就有"）：
@@ -647,7 +649,7 @@ static UIView *WIBuildPillView(NSString *bid) {
     container.clipsToBounds = NO;
     container.userInteractionEnabled = YES;
 
-    CGFloat x = showCnt ? 6 : 3;
+    CGFloat x = showCnt ? 3 : 1;   // v1.2.86：左内边距 6→3(带数字)/3→1(纯图标)，配合容器收 4pt
     // UIImageView 恒建（tag=101，槽位登记）：getter 零重活，图标后台到位后自动刷图（v1.2.2）
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(x, 6, 20, 20)];
     iv.image = WIIconForBID(bid);      // 只读缓存
@@ -668,7 +670,7 @@ static UIView *WIBuildPillView(NSString *bid) {
 
     // v1.2.41：label 恒建（hidden 控制显隐）——修构建时序 bug：注册后初始呈现 mode=1（非 2），
     // 旧版此时不建 label，后来切主岛(2)时 WIUpdatePillForMode 找不到 label → 大岛想显示数字也没得显示
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, w - x - 4, 32)];
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, w - x - 3, 32)];  // v1.2.86：右边距 4→3
     lb.textColor = [UIColor whiteColor];
     lb.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
     lb.text = text;
@@ -700,17 +702,17 @@ static void WIUpdatePillForMode(NSString *bid, long long mode) {
     // v1.2.44：与 WIBuildPillView 同步（50/62 带数字、26 只图标，基线总收 10pt）；图标随态居中
     // v1.2.58：预钉方案（老板定版）：无动画直写，动画交给系统转场
     [UIView performWithoutAnimation:^{
-        CGFloat w = showCnt ? 50.0 : 26.0;
+        CGFloat w = showCnt ? 46.0 : 22.0;   // v1.2.86：与 WIBuildPillView 同步（整体收 4pt）
         CGRect f = v.frame;
         UIImageView *iv = (UIImageView *)[v viewWithTag:101];
-        if (iv) iv.frame = CGRectMake(showCnt ? 6 : 3, 6, 20, 20);
+        if (iv) iv.frame = CGRectMake(showCnt ? 3 : 1, 6, 20, 20);   // v1.2.86：与 build 同步
         if (fabs(f.size.width - w) > 0.5) {
             f.size.width = w;
             v.frame = f;
             if (lb && !lb.hidden) {
                 CGRect lf = lb.frame;
-                lf.origin.x = 28;
-                lf.size.width = w - 28 - 4;
+                lf.origin.x = 25;              // v1.2.86：数字起点 28→25（左内边距收窄后同步前移）
+                lf.size.width = w - 25 - 3;
                 lb.frame = lf;
             }
         }
