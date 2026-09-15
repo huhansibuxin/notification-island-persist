@@ -478,7 +478,6 @@ static void WIFetchIconAsync(NSString *bid) {
 
 // ---------- 药丸视图（图标 + 计数；点击由框架 handleElementViewEvent 承接，勿加手势） ----------
 static char kWILeadingKey;  // 元素 -> leading 容器（v1.2.50 单实例复用）
-static char kWIForeignKey;  // v1.2.59 外来 provider 探测去重键（框架自行实例化、无我们 bid 标记的实例只打一条日志）
 static char kWITrailingKey; // 元素 -> trailing（计数）视图（v1.2.50 单实例复用，hidden+零宽表达无计数）
 static char kWITrailCountKey; // v1.2.91：trailing label -> 已渲染的计数值（布局热路径去重缓存）
 // v1.2.90：药丸态 leading 段宽 —— 框架经 sizeThatFitsSize:forProvidedView:inLayoutMode: 协商。
@@ -975,29 +974,18 @@ static UIWindowScene *WILandHostScene(void) {
 }
 
 // v1.2.92 原生灵动岛提权（老板定版）：把已存在的 SBSystemApertureWindow 层级主动抬到
-// WI_ISLAND_LEVEL。分工——hook setWindowLevel: 兜"系统后续再设"，本函数兜"hook 装上之前
-// 就已建好的窗口"。幂等（只升不降），无定时器无轮询。
+// WI_ISLAND_LEVEL。v1.2.93 收敛：系统自身最终也给 1100（日志实证），本函数只负责
+// "hook 装上之前 / 系统尚未设置层级"那段窗口期，单次幂等、只升不降、无定时器无轮询。
 static void WIBoostIslandWindow(void) {
+    if (!WIGateOpen) return;   // v1.2.93：非 iOS16 零动作
     UIWindowScene *sc = WILandHostScene();
     if (!sc) return;
     Class winCls = NSClassFromString(@"SBSystemApertureWindow");
     if (!winCls) return;
     for (UIWindow *w in sc.windows) {
         if (![w isKindOfClass:winCls]) continue;
-        if (w.windowLevel < WI_ISLAND_LEVEL) {
-            WILog(@"APLV(eager) aperture windowLevel %.0f -> %.0f", w.windowLevel, WI_ISLAND_LEVEL);
-            w.windowLevel = WI_ISLAND_LEVEL;
-        }
+        if (w.windowLevel < WI_ISLAND_LEVEL) w.windowLevel = WI_ISLAND_LEVEL;
     }
-}
-
-// v1.2.92 抑制豁免打点（5s 节流：本方法可能被系统高频调用，日志只取样本不做刷屏）
-static void WILogSuppress(id element) {
-    static NSTimeInterval sLast = 0;
-    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (now - sLast < 5.0) return;
-    sLast = now;
-    WILog(@"APLSUP chrome-suppress 豁免 el=%@", element);
 }
 
 // ⭐ v1.2.83 横屏落点【坐标空间闭环换算】（根治：方向锁开 + App 强制旋转宿主被翻转时不再乱跑）
@@ -1160,11 +1148,7 @@ static void WIUpdateLandscapeIsland(void) {
     // 与每帧读这些字典的视图 getter（主线程）相撞 → 偶发安全模式（v1.2.19 同类裸读写实锤过）。
     // 修复：associated object 读（线程安全）拿 bid 后，全部状态操作收口主线程。
     NSString *bid = WIBidOf(self);
-    if (!bid) {
-        // v1.2.59：setLayoutMode 频率低（mode 变化才来），外来实例直接打
-        WILog(@"FOREIGN-PROVIDER setLayoutMode mode=%lld self=%p", mode, self);
-        return;
-    }
+    if (!bid) return;   // 非我们注册的实例（框架自建 provider）：一律不介入
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             NSNumber *old = WILastMode[bid];
@@ -1286,14 +1270,7 @@ static void WIUpdateLandscapeIsland(void) {
 // 注意：本 getter 每帧布局都会被调（日志实测每秒几十次），里面严禁做日志/IO/系统调用
 - (id)minimalView {
     NSString *bid = WIBidOf(self);
-    if (!bid) {
-        // v1.2.59 同 leadingView：外来实例探测
-        if (!objc_getAssociatedObject(self, &kWIForeignKey)) {
-            objc_setAssociatedObject(self, &kWIForeignKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            WILog(@"FOREIGN-PROVIDER minimalView self=%p class=%s", self, object_getClassName(self));
-        }
-        return %orig;
-    }
+    if (!bid) return %orig;   // v1.2.59 铁律：框架自建实例（无我们 bid 标记）一律走原生内容
 
     UIView *v = WIPillViews[bid];
     if (!v) {
@@ -1309,15 +1286,7 @@ static void WIUpdateLandscapeIsland(void) {
 // 必然失步。mode 同步全部由 setLayoutMode hook 事件驱动承担（见上）
 - (id)leadingView {
     NSString *bid = WIBidOf(self);
-    if (!bid) {
-        // v1.2.59 双岛空白卡排查：框架若自行实例化 provider（非我们 registerElement 创建），
-        // 这里 bid 为空 → %orig = 原生内容/空 = 卡片空白。每实例只打一条
-        if (!objc_getAssociatedObject(self, &kWIForeignKey)) {
-            objc_setAssociatedObject(self, &kWIForeignKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            WILog(@"FOREIGN-PROVIDER leadingView self=%p class=%s", self, object_getClassName(self));
-        }
-        return %orig;
-    }
+    if (!bid) return %orig;   // v1.2.59 铁律：框架自建实例一律走原生内容（否则双岛空白卡）
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) {
         v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, WI_LEAD_PILL_W, 32)];   // v1.2.90：药丸态 leading 段宽
@@ -1811,50 +1780,48 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     });
 }
 
-// ============ v1.2.92 第二保险：元素抑制豁免 ============
-// 若"层级"不是根因，那灵动岛消失更可能是系统主动"抑制"了 aperture 元素（现象 = 灵动岛一片空白，
-// window 还在但没有内容）。本方法是"某个元素是否该被抑制"的最终裁决点：
-//   allows=YES 表示本次抑制的理由正是"系统 chrome 抑制"（App 全屏 / 状态栏被隐藏等）——
-//   此时直接放行（返回 NO）→ 元素不被抑制 → 原生灵动岛（高德导航）继续显示。
-// 安全约束：① 锁屏时不豁免（保持系统锁屏原行为）；② 非 iOS16 闸门关闭直接走原逻辑；
-//          ③ 日志 5s 节流，不刷屏。
+// ============ v1.2.92 第二保险：元素抑制豁免（v1.2.93 实证为真因路线） ============
+// 现象 = 前台 App 隐藏状态栏时，系统走"system chrome suppression"主动抑制 aperture 元素
+// → 原生灵动岛（高德导航 / 倒计时 / 计时器 / 录音）整片消失（window 仍在、无内容）。
+// 本方法是"某个元素是否该被抑制"的最终裁决点：
+//   allows=YES 表示本次抑制的理由正是"系统 chrome 抑制"——此时直接放行（返回 NO）→
+//   元素不被抑制 → 原生灵动岛继续显示。日志实测本路线单周期命中 23 次（SceneElement /
+//   StatusBarPillElement），即老板看到的功能生效来源。
+// 安全约束：① 锁屏时不豁免（保持系统锁屏原行为）；② 非 iOS16 闸门关闭直接走原逻辑。
 - (BOOL)_shouldSuppressElement:(id)element allowsSuppressionForSystemChromeSuppression:(BOOL)allows {
     BOOL r = %orig;
     if (!WIGateOpen || !r || !allows) return r;
     if (WIIsUILocked()) return r;
-    WILogSuppress(element);
     return NO;
 }
 
 %end
 
 // ============ v1.2.92 原生灵动岛提权：承载 Live Activity 的 window ============
-// 需求（老板定版）：高德地图的 Live Activity（系统原生灵动岛）在抖音前台时不显示 →
-// 不去研究抖音侧如何压制，直接在 SpringBoard 侧把承载灵动岛的 SBSystemApertureWindow
+// 需求（老板定版）：高德地图的 Live Activity（系统原生灵动岛）在前台 App 隐藏状态栏时不显示 →
+// 不去研究前台 App 侧如何压制，直接在 SpringBoard 侧把承载灵动岛的 SBSystemApertureWindow
 // 提权到能盖过前台 App 的层级（与横屏常驻岛 window 同款 1100）。
-// 只升不降；顺带打点"系统原本给灵动岛多少层级"——首条日志即可判定层级是否真是根因。
+//
+// v1.2.93 实证收敛（本周期日志）：
+//   ① 真正让原生灵动岛活下来的是 SBSystemApertureViewController 的抑制豁免（23 次命中，
+//      覆盖 SceneElement / StatusBarPillElement）——抖音那条"隐藏状态栏 → 系统 chrome 抑制"
+//      才是根因链，提权不是。
+//   ② 层级侧：系统自己给 aperture window 的最终值本就是 1100（hook 只被调 1 次，传入即
+//      1100，我们的提升从未改变过任何值）→ 该 hook 属"未产生改变"的路径，连同只打点的
+//      setHidden: 一并删除。
+//   ③ 保留 WIBoostIslandWindow()（SB ready 后单次幂等）：实测把创建初期的 0 抬到 1100，
+//      成本为 0 且能给"系统尚未设置层级"的窗口期兜底。
 // 编译期最小声明（dump SpringBoard/SBSystemApertureWindow.h：SBFSecureTouchPassThroughWindow → UIWindow）
 @interface SBSystemApertureWindow : UIWindow
 - (void)setWindowLevel:(double)level;
-- (void)setHidden:(BOOL)hidden;
 @end
 
 %hook SBSystemApertureWindow
 
+// 只升不降：系统若在某个场景把灵动岛窗口层级降下去，这里兜回 WI_ISLAND_LEVEL
 - (void)setWindowLevel:(double)level {
-    double boosted = (level < WI_ISLAND_LEVEL) ? WI_ISLAND_LEVEL : level;
-    static double sLastLevel = -999999.0;   // 低频打点：层级变化才记一条
-    if (fabs(level - sLastLevel) > 0.5) {
-        sLastLevel = level;
-        WILog(@"APLV aperture windowLevel orig=%.0f -> set=%.0f", level, boosted);
-    }
-    %orig(boosted);
-}
-
-// 诊断（只打点不改行为）：判定"提权后仍不显示"是否因为 window 被 hide
-- (void)setHidden:(BOOL)hidden {
-    if (hidden != self.hidden) WILog(@"APLWH aperture hidden=%d", hidden ? 1 : 0);
-    %orig;
+    if (!WIGateOpen) { %orig(level); return; }   // v1.2.93：非 iOS16 零动作（与全工程闸门一致）
+    %orig(level < WI_ISLAND_LEVEL ? WI_ISLAND_LEVEL : level);
 }
 
 %end
