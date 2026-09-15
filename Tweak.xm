@@ -1264,6 +1264,42 @@ static void WIUpdateLandscapeIsland(void) {
     });
 }
 
+// ============ v1.2.88 药丸尺寸协商（老板定版"只包住图标"）============
+// 根因（dump 实锤 SBPrototypeAdvancedActivityElementViewProvider.h:40）：
+// 段容器宽度【不由我们 view 的 frame 决定】，而是框架经 SAUILayoutSpecifying 的
+// sizeThatFitsSize:forProvidedView:inLayoutMode: 询问元素"这个 view 想多大"。
+// 旧版从未实现本方法 → 走默认实现（按框架建议尺寸 + sensor 区下限给宽）→ 我们 22pt 的
+// 内容被塞进更宽的胶囊里、两侧多出黑边 = 老板看到的"图标两侧有余量 / 透明视图撑宽"。
+// 修法：对我们的 minimal 药丸视图直接返回"内容自然宽度"（图标 20 + 数字实际宽，v1.2.87 那套），
+// 框架按此收窄胶囊；大窗(3)与其它 view 一律返回原值（卡片布局归框架，不碰）。
+// 日志 PILLSIZE 记录框架问的是哪个 view、suggested/orig/want 三个数，用于确认协商是否真被调用。
+- (CGSize)sizeThatFitsSize:(CGSize)suggested forProvidedView:(UIView *)v inLayoutMode:(long long)mode {
+    CGSize orig = %orig;
+    NSString *bid = WIBidOf(self);
+    if (!bid) return orig;
+    UIView *pill = WIPillViews[bid];
+    if (!pill) return orig;
+    UIView *lead = objc_getAssociatedObject(self, &kWILeadingKey);
+    UILabel *trail = objc_getAssociatedObject(self, &kWITrailingKey);
+    int wcode = (v == pill) ? 1 : ((v == lead) ? 2 : ((v == trail) ? 3 : 4));
+    const char *who = (wcode == 1) ? "PILL" : ((wcode == 2) ? "LEAD" : ((wcode == 3) ? "TRAIL" : "OTHER"));
+    BOOL showCnt = WIPrefShowCount && (mode == 2);
+    UILabel *lb = (UILabel *)[pill viewWithTag:99];
+    CGFloat want = WIPillWidthForText(lb ? lb.text : nil, showCnt);
+    // 去重打点（本方法可能每帧被调；mode / 被问 view / 目标宽 任一变化才记一条）
+    static long long sPSMode = -99; static CGFloat sPSWant = -1; static int sPSWho = -1;
+    if (mode != sPSMode || wcode != sPSWho || fabs(want - sPSWant) > 0.5) {
+        sPSMode = mode; sPSWant = want; sPSWho = wcode;
+        WILog(@"PILLSIZE who=%s mode=%lld suggested=%.0fx%.0f orig=%.0fx%.0f want=%.1f bid=%@",
+              who, mode, suggested.width, suggested.height, orig.width, orig.height, want, bid);
+    }
+    // 只对我们的 minimal 药丸、非大窗态生效：直接要"内容宽"，框架据此收窄胶囊
+    if (wcode == 1 && mode != 3 && want >= 18.0 && orig.width > want) {
+        return CGSizeMake(want, orig.height > 1.0 ? orig.height : suggested.height);
+    }
+    return orig;
+}
+
 // 药丸（最小态）视图：图标 + 计数（直接返回自己的紧凑视图，v1.1.0 实测药丸由 leading+trailing 拼成）
 // 注意：本 getter 每帧布局都会被调（日志实测每秒几十次），里面严禁做日志/IO/系统调用
 - (id)minimalView {
