@@ -624,6 +624,55 @@ static UIView *WIBuildCountView(NSString *bid) {
     return lb;
 }
 
+// ============ v1.2.87 药丸宽度自适应（老板定版）============
+// 图标尺寸仍由我们设定（20×20 常量 WI_PILL_ICON，不参与自适应）；
+// 药丸宽度不再写死，改由内容自然算出：
+//   icon-only : w = PAD_L + ICON + PAD_R
+//   带数字    : w = PAD_L + ICON + GAP + ceil(数字实际渲染宽) + PAD_R
+// 只留三个布局参数——要整体更紧/更松只动这三个数（不再有 22/46/58 魔数）
+static const CGFloat WI_PILL_PAD_L = 1.0;   // 图标左内边距
+static const CGFloat WI_PILL_PAD_R = 1.0;   // 数字右内边距
+static const CGFloat WI_PILL_GAP   = 2.0;   // 图标 ↔ 数字间距
+static const CGFloat WI_PILL_ICON  = 20.0;  // 图标边长（我们设定）
+
+static UIFont *WIPillFont(void) {
+    return [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
+}
+
+// 内容自然宽度：只依赖"是否显示数字 + 数字实际渲染宽度"
+static CGFloat WIPillWidthForText(NSString *text, BOOL showCnt) {
+    CGFloat w = WI_PILL_PAD_L + WI_PILL_ICON + WI_PILL_PAD_R;
+    if (showCnt && [text length] > 0) {
+        CGFloat tw = ceil([text sizeWithAttributes:@{NSFontAttributeName: WIPillFont()}].width);
+        w += WI_PILL_GAP + tw;
+    }
+    return w;
+}
+
+// 按内容重排药丸（build 后 / 数字变化 / mode 切换统一走这里 = 宽度永远跟内容一致）
+// 文字取 label 现值，调用方只管给 showCnt。注意：MIN/MAX 宏在本工程不可见，一律三元
+static void WIApplyPillGeometry(UIView *v, BOOL showCnt) {
+    if (!v) return;
+    UILabel *lb = (UILabel *)[v viewWithTag:99];
+    CGFloat w  = WIPillWidthForText(lb ? lb.text : nil, showCnt);
+    CGFloat lx = WI_PILL_PAD_L + WI_PILL_ICON + WI_PILL_GAP;
+    [UIView performWithoutAnimation:^{   // v1.2.58 预钉定版：无动画直写，视觉动画交给框架转场
+        CGRect f = v.frame;
+        if (fabs(f.size.width - w) > 0.5) { f.size.width = w; v.frame = f; }
+        UIImageView *iv = (UIImageView *)[v viewWithTag:101];
+        if (iv) iv.frame = CGRectMake(WI_PILL_PAD_L, 6, WI_PILL_ICON, WI_PILL_ICON);
+        UIView *dot = [v viewWithTag:102];
+        if (dot) dot.frame = CGRectMake(WI_PILL_PAD_L + (WI_PILL_ICON - 10.0) / 2.0,
+                                        6 + (WI_PILL_ICON - 10.0) / 2.0, 10, 10);
+        if (lb) {
+            CGFloat lw = w - lx - WI_PILL_PAD_R;
+            if (lw < 0) lw = 0;
+            lb.frame = CGRectMake(lx, 0, lw, 32);
+            lb.hidden = !showCnt;
+        }
+    }];
+}
+
 // minimal：图标+计数一体（药丸主体）
 static UIView *WIBuildPillView(NSString *bid) {
     NSInteger count = [WICounts[bid] integerValue];
@@ -634,10 +683,9 @@ static UIView *WIBuildPillView(NSString *bid) {
     // v1.2.43：容器在 v1.2.41 基线上总共收窄 6pt（36→30 / 60→54 / 72→66，老板指示再收 4pt）。
     // v1.2.44：再收 4pt——基线总共收 10pt（36→26 / 60→50 / 72→62，老板实测 6pt 还不够）。
     // 图标 20px 大小不动；icon-only 态图标居中(x=3)，带数字态 x=6、数字紧贴(x=28)。
-    BOOL wide = [text length] > 2;
-    // v1.2.86：药丸整体再收 4pt（62→58 / 50→46 / 26→22，老板实机"宽了一点"）
-    // 带数字态靠收紧左右内边距实现，数字区宽度仍保 18pt（两位数字不截断）
-    CGFloat w = showCnt ? (wide ? 58.0 : 46.0) : 22.0;
+    // v1.2.87（老板定版）：药丸宽度自适应——图标尺寸仍由我们设定(20×20)，
+    // 宽度改由"图标 + 数字实际渲染宽"自然算出，不再写死 22/46/58 三个魔数
+    CGFloat w = WIPillWidthForText(text, showCnt);
 
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 32)];
     // v1.2.58 图标跳变/变扁根因（老板实锤"大窗变小窗图标先变长变扁再回原大小，之前一直就有"）：
@@ -649,9 +697,9 @@ static UIView *WIBuildPillView(NSString *bid) {
     container.clipsToBounds = NO;
     container.userInteractionEnabled = YES;
 
-    CGFloat x = showCnt ? 3 : 1;   // v1.2.86：左内边距 6→3(带数字)/3→1(纯图标)，配合容器收 4pt
+    CGFloat x = WI_PILL_PAD_L;   // v1.2.87：图标左内边距（两种态一致 → 切态图标不位移）
     // UIImageView 恒建（tag=101，槽位登记）：getter 零重活，图标后台到位后自动刷图（v1.2.2）
-    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(x, 6, 20, 20)];
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(x, 6, WI_PILL_ICON, WI_PILL_ICON)];
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.clipsToBounds = YES;
@@ -659,20 +707,22 @@ static UIView *WIBuildPillView(NSString *bid) {
     [container addSubview:iv];
     WIRegisterIconSlot(bid, iv);
     if (!iv.image) {
-        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(x, 11, 10, 10)];
+        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(x + (WI_PILL_ICON - 10.0) / 2.0, 6 + (WI_PILL_ICON - 10.0) / 2.0, 10, 10)];
         dot.backgroundColor = [UIColor systemBlueColor];
         dot.layer.cornerRadius = 5;
         dot.clipsToBounds = YES;
         dot.tag = 102;                 // 占位蓝点，图标到位后隐藏
         [container addSubview:dot];
     }
-    x += 22;  // v1.2.42：26→22，label 提前贴图标（右边距同步收 2px）
+    x = WI_PILL_PAD_L + WI_PILL_ICON + WI_PILL_GAP;   // v1.2.87：数字起点=图标右缘+间距（自适应）
 
     // v1.2.41：label 恒建（hidden 控制显隐）——修构建时序 bug：注册后初始呈现 mode=1（非 2），
     // 旧版此时不建 label，后来切主岛(2)时 WIUpdatePillForMode 找不到 label → 大岛想显示数字也没得显示
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, w - x - 3, 32)];  // v1.2.86：右边距 4→3
+    CGFloat lw = w - x - WI_PILL_PAD_R;
+    if (lw < 0) lw = 0;
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, lw, 32)];   // v1.2.87：宽=内容自然宽
     lb.textColor = [UIColor whiteColor];
-    lb.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
+    lb.font = WIPillFont();
     lb.text = text;
     lb.tag = 99;
     lb.hidden = !showCnt;
@@ -686,6 +736,9 @@ static void WIUpdatePill(NSString *bid) {
     if (!v) return;
     UILabel *lb = (UILabel *)[v viewWithTag:99];
     if (lb) lb.text = [NSString stringWithFormat:@"%ld", (long)[WICounts[bid] integerValue]];
+    // v1.2.87：数字变化 → 宽度按内容重算（9→10 由一位变两位，自适应核心）
+    // showCnt 沿用 label 现显隐态（本函数可能不在主线程被调，少读一次状态字典更稳）
+    WIApplyPillGeometry(v, lb ? !lb.hidden : NO);
 }
 
 // v1.2.41 主/副岛判定（v1.2.39 日志实锤纠错）：
@@ -696,27 +749,10 @@ static void WIUpdatePill(NSString *bid) {
 static void WIUpdatePillForMode(NSString *bid, long long mode) {
     UIView *v = WIPillViews[bid];
     if (!v) return;
-    UILabel *lb = (UILabel *)[v viewWithTag:99];
     BOOL showCnt = WIPrefShowCount && (mode == 2);
-    if (lb) lb.hidden = !showCnt;
-    // v1.2.44：与 WIBuildPillView 同步（50/62 带数字、26 只图标，基线总收 10pt）；图标随态居中
-    // v1.2.58：预钉方案（老板定版）：无动画直写，动画交给系统转场
-    [UIView performWithoutAnimation:^{
-        CGFloat w = showCnt ? 46.0 : 22.0;   // v1.2.86：与 WIBuildPillView 同步（整体收 4pt）
-        CGRect f = v.frame;
-        UIImageView *iv = (UIImageView *)[v viewWithTag:101];
-        if (iv) iv.frame = CGRectMake(showCnt ? 3 : 1, 6, 20, 20);   // v1.2.86：与 build 同步
-        if (fabs(f.size.width - w) > 0.5) {
-            f.size.width = w;
-            v.frame = f;
-            if (lb && !lb.hidden) {
-                CGRect lf = lb.frame;
-                lf.origin.x = 25;              // v1.2.86：数字起点 28→25（左内边距收窄后同步前移）
-                lf.size.width = w - 25 - 3;
-                lb.frame = lf;
-            }
-        }
-    }];
+    // v1.2.87（老板定版）：宽度自适应——统一走 WIApplyPillGeometry，与 WIBuildPillView 同源，
+    // 切态/数字变化都不会出现"宽度与内容不一致"
+    WIApplyPillGeometry(v, showCnt);
 }
 
 // ---------- 前台 App 监听 ----------
