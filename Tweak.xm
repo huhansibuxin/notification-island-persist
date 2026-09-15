@@ -497,6 +497,12 @@ static void WIFetchIconAsync(NSString *bid) {
 static char kWILeadingKey;  // 元素 -> leading 容器（v1.2.50 单实例复用）
 static char kWIForeignKey;  // v1.2.59 外来 provider 探测去重键（框架自行实例化、无我们 bid 标记的实例只打一条日志）
 static char kWITrailingKey; // 元素 -> trailing（计数）视图（v1.2.50 单实例复用，hidden+零宽表达无计数）
+// v1.2.90：药丸态 leading 段宽 —— 框架经 sizeThatFitsSize:forProvidedView:inLayoutMode: 协商。
+// v1.2.89 日志 174 次实锤：药丸态框架【只问 LEAD / TRAIL，minimal 零次】→ 药丸宽度就是这两段之和；
+// 之前一直改 minimal 视图当然纹丝不动（"怎么改都不变窄"真凶）。原段宽 32（v1.2.51 复位值），
+// 收窄到 26 = 图标 24 + 左右各 1pt。要整体更窄/更松，只动这一个数。
+static const CGFloat WI_LEAD_PILL_W = 26.0;
+static const CGFloat WI_LEAD_ICON_W = 24.0;   // 段内图标边长（保持不缩）
 // v1.2.51：bid -> leading 容器（与 WIPillViews 同构的登记表）——mode 切换时 setLayoutMode
 // hook 事件驱动刷内容/复位 frame 用（v1.2.50 的 getter 惰性重建实锤失同步：框架收起时
 // 不再调 getter，容器 frame 残留大窗全宽 → 药丸图标跑到最左边看不见，老板实锤）
@@ -509,7 +515,7 @@ static NSMutableDictionary<NSString *, UIView *> *WILeadViews = nil;
 // 大窗布局（老板定版）：左上图标 + 右上计数(trailing 承担) + 下方整排消息；时间显示砍掉
 //（老板 23:52 定档：展开时有时无不再排查，直接下线）
 static void WIInstallLeadingContent(UIView *container, NSString *bid) {
-    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(4, 4, 24, 24)];
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((WI_LEAD_PILL_W - WI_LEAD_ICON_W) / 2.0, 4, WI_LEAD_ICON_W, WI_LEAD_ICON_W)];
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.clipsToBounds = YES; // v1.2.39：圆角默认行为撤掉（老板实测定档方角），开关已下线
@@ -517,7 +523,7 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
     [container addSubview:iv];
     WIRegisterIconSlot(bid, iv);
     if (!iv.image) {
-        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(11, 11, 10, 10)];
+        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake((WI_LEAD_PILL_W - 10.0) / 2.0, 11, 10, 10)];
         dot.backgroundColor = [UIColor systemBlueColor];
         dot.layer.cornerRadius = 5;
         dot.tag = 102;                 // 占位蓝点，图标到位后隐藏
@@ -577,7 +583,7 @@ static NSString *WITimeString(NSDate *t) {
 static void WISnapToPill(UIView *v, UILabel *tlb) {
     [UIView performWithoutAnimation:^{
         CGRect f = v.frame;
-        f.size = CGSizeMake(32, 32);
+        f.size = CGSizeMake(WI_LEAD_PILL_W, 32);   // v1.2.90：药丸段宽 32→WI_LEAD_PILL_W（与框架协商一致）
         v.frame = f;
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
         if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
@@ -587,16 +593,16 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
         // 图标停在大窗位置塞进 32x32 容器右缘 42 超界被裁半（老板截图实锤"图标只有一半"，
         // 同 v1.2.59"小岛展开半个图标"）。复位放进本函数=回药丸态的唯一权威路径，幂等
         UIImageView *iv = (UIImageView *)[v viewWithTag:101];
-        if (iv) iv.frame = CGRectMake(4, 4, 24, 24);
+        if (iv) iv.frame = CGRectMake((WI_LEAD_PILL_W - WI_LEAD_ICON_W) / 2.0, 4, WI_LEAD_ICON_W, WI_LEAD_ICON_W);
         UIView *dot = [v viewWithTag:102];
-        if (dot) dot.frame = CGRectMake(11, 11, 10, 10);
+        if (dot) dot.frame = CGRectMake((WI_LEAD_PILL_W - 10.0) / 2.0, 11, 10, 10);
         UILabel *timeLb = (UILabel *)[v viewWithTag:104];
         if (timeLb && !timeLb.hidden) timeLb.hidden = YES;
         UILabel *senderLb = (UILabel *)[v viewWithTag:105];
         if (senderLb && !senderLb.hidden) senderLb.hidden = YES;
         if (tlb) {
             CGRect tf = tlb.frame;
-            tf.origin.x = 32; tf.origin.y = 0;
+            tf.origin.x = WI_LEAD_PILL_W; tf.origin.y = 0;   // v1.2.90：紧贴收窄后的 leading 右缘
             tf.size.width = 20; tf.size.height = 32;
             tlb.frame = tf;
             // v1.2.62：大窗态框架会经 _updateLabel:forLayoutMode: 把计数换成大号字体
@@ -1232,8 +1238,8 @@ static void WIUpdateLandscapeIsland(void) {
                         UIImageView *iv = (UIImageView *)[lead viewWithTag:101];
                         UIView *dot = [lead viewWithTag:102];
                         [UIView performWithoutAnimation:^{   // v1.2.58 预钉定版：无动画直写
-                            if (iv) iv.frame = CGRectMake(4, 4, 24, 24);
-                            if (dot) dot.frame = CGRectMake(11, 11, 10, 10);
+                            if (iv) iv.frame = CGRectMake((WI_LEAD_PILL_W - WI_LEAD_ICON_W) / 2.0, 4, WI_LEAD_ICON_W, WI_LEAD_ICON_W);
+                            if (dot) dot.frame = CGRectMake((WI_LEAD_PILL_W - 10.0) / 2.0, 11, 10, 10);
                             UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
                             if (timeLb) timeLb.hidden = YES;
                             UILabel *senderLb = (UILabel *)[lead viewWithTag:105];
@@ -1270,8 +1276,8 @@ static void WIUpdateLandscapeIsland(void) {
 // sizeThatFitsSize:forProvidedView:inLayoutMode: 询问元素"这个 view 想多大"。
 // 旧版从未实现本方法 → 走默认实现（按框架建议尺寸 + sensor 区下限给宽）→ 我们 22pt 的
 // 内容被塞进更宽的胶囊里、两侧多出黑边 = 老板看到的"图标两侧有余量 / 透明视图撑宽"。
-// 修法：对我们的 minimal 药丸视图直接返回"内容自然宽度"（图标 20 + 数字实际宽，v1.2.87 那套），
-// 框架按此收窄胶囊；大窗(3)与其它 view 一律返回原值（卡片布局归框架，不碰）。
+// v1.2.90 修正（真凶定位）：日志实锤框架只问 LEAD/TRAIL、minimal 零次 → 药丸宽度是两段之和，
+// 收紧目标改为 leading/trailing 段；大窗(3)与其它 view 一律返回原值（卡片布局归框架，不碰）。
 // 日志 PILLSIZE 记录框架问的是哪个 view、suggested/orig/want 三个数，用于确认协商是否真被调用。
 - (CGSize)sizeThatFitsSize:(CGSize)suggested forProvidedView:(UIView *)v inLayoutMode:(long long)mode {
     CGSize orig = %orig;
@@ -1294,9 +1300,27 @@ static void WIUpdateLandscapeIsland(void) {
         WILog(@"PILLSIZE who=%s mode=%lld suggested=%.0fx%.0f orig=%.0fx%.0f want=%.1f bid=%@",
               who, mode, suggested.width, suggested.height, orig.width, orig.height, want, bid);
     }
-    // 只对我们的 minimal 药丸、非大窗态生效：直接要"内容宽"，框架据此收窄胶囊
+    // ================= v1.2.90 核心修复 =================
+    // v1.2.89 日志实锤（174 次）：药丸态框架【只问 LEAD / TRAIL，minimal(PILL) 零次】→
+    // 药丸宽度 = leading 段 + trailing 段之和；之前一直改 minimal 视图当然纹丝不动
+    //（"怎么改都不变窄"的真凶）。且 suggested=DBL_MAX、框架默认返回 orig=0x0（= "你随意"）
+    // → 我们返回多少，段宽就是多少。
+    CGFloat hh = (orig.height > 1.0) ? orig.height : 32.0;   // 高度返 0 框架无所适从，兜底容器高
+    if (mode == 2) {
+        if (wcode == 2) {
+            return CGSizeMake(WI_LEAD_PILL_W, hh);           // leading 段：图标 24 + 左右各 1pt
+        }
+        if (wcode == 3) {                                    // trailing 段：计数实际渲染宽（无计数=0）
+            UILabel *tlb = (UILabel *)trail;
+            if (!tlb || tlb.hidden) return CGSizeMake(0.0, hh);
+            CGFloat tw = ceil([tlb.text sizeWithAttributes:@{NSFontAttributeName: tlb.font}].width);
+            if (tw < 6.0) tw = 6.0;
+            return CGSizeMake(tw, hh);
+        }
+    }
+    // minimal pill（当前框架不询问，保留兜底：万一某些过渡态启用）
     if (wcode == 1 && mode != 3 && want >= 18.0 && orig.width > want) {
-        return CGSizeMake(want, orig.height > 1.0 ? orig.height : suggested.height);
+        return CGSizeMake(want, hh);
     }
     return orig;
 }
@@ -1360,7 +1384,7 @@ static void WIUpdateLandscapeIsland(void) {
     }
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) {
-        v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 32, 32)];
+        v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, WI_LEAD_PILL_W, 32)];   // v1.2.90：药丸态 leading 段宽
         v.backgroundColor = [UIColor clearColor];
         v.clipsToBounds = YES;
         objc_setAssociatedObject(self, &kWILeadingKey, v, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
