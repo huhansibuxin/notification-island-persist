@@ -977,7 +977,6 @@ static UIWindowScene *WILandHostScene(void) {
 // WI_ISLAND_LEVEL。v1.2.93 收敛：系统自身最终也给 1100（日志实证），本函数只负责
 // "hook 装上之前 / 系统尚未设置层级"那段窗口期，单次幂等、只升不降、无定时器无轮询。
 static void WIBoostIslandWindow(void) {
-    if (!WIGateOpen) return;   // v1.2.93：非 iOS16 零动作
     UIWindowScene *sc = WILandHostScene();
     if (!sc) return;
     Class winCls = NSClassFromString(@"SBSystemApertureWindow");
@@ -1820,8 +1819,8 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 
 // 只升不降：系统若在某个场景把灵动岛窗口层级降下去，这里兜回 WI_ISLAND_LEVEL
 - (void)setWindowLevel:(double)level {
-    if (!WIGateOpen) { %orig(level); return; }   // v1.2.93：非 iOS16 零动作（与全工程闸门一致）
-    %orig(level < WI_ISLAND_LEVEL ? WI_ISLAND_LEVEL : level);
+    double boosted = (level < WI_ISLAND_LEVEL) ? WI_ISLAND_LEVEL : level;
+    %orig(boosted);
 }
 
 %end
