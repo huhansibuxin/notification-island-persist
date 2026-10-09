@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.93
+// NotificationIslandPersist v1.2.97
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -55,7 +55,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.93"
+#define WI_VERSION @"1.2.97"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -80,36 +80,40 @@ static void WILog(NSString *fmt, ...) {
     NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], msg];
     dispatch_async(WILogQueue(), ^{
         @try {
+            // v1.2.97 优化：句柄常驻。旧版每条日志 = 2×fileExistsAtPath + attributesOfItemAtPath
+            // + open + write + close（4 次 stat 系统调用 + 一次开关文件），老板开日志调试时全是白烧。
+            // 现在：1 次 stat（兼作"文件被外部删除"探测，老板习惯 SSH rm 日志，句柄必须能自愈）+ 1 次 write。
+            static NSFileHandle *sFH = nil;
             NSString *path = @"/var/mobile/Library/Logs/NotifIslandPersist.log";
-            NSString *dir = [path stringByDeletingLastPathComponent];
             NSFileManager *fm = [NSFileManager defaultManager];
-            if (![fm fileExistsAtPath:dir]) {
-                [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-            }
-            if (![fm fileExistsAtPath:path]) {
-                [fm createFileAtPath:path contents:nil attributes:nil];
-            }
-            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
-            if (!fh) {
-                [fm createFileAtPath:path contents:nil attributes:nil];
-                fh = [NSFileHandle fileHandleForWritingAtPath:path];
-            }
-            if (fh) {
-                // v1.2.40：超 1MB 轮转（长期开日志防无限增长写爆盘）
-                NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
-                if ([attrs fileSize] > 1024 * 1024) {
-                    [fh closeFile];
-                    [fm removeItemAtPath:path error:nil];
-                    [fm createFileAtPath:path contents:nil attributes:nil];
-                    fh = [NSFileHandle fileHandleForWritingAtPath:path];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+            if (!attrs) {                       // 文件不存在（首次 / 被外部 rm 掉）→ 重建并丢弃旧句柄
+                [sFH closeFile];
+                sFH = nil;
+                NSString *dir = [path stringByDeletingLastPathComponent];
+                if (![fm fileExistsAtPath:dir]) {
+                    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
                 }
-                if (fh) {
-                    [fh seekToEndOfFile];
-                    [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-                    [fh closeFile];
-                }
+                [fm createFileAtPath:path contents:nil attributes:nil];
+                attrs = [fm attributesOfItemAtPath:path error:nil];
             }
-        } @catch (id e) {}
+            if (!sFH) {
+                sFH = [NSFileHandle fileHandleForWritingAtPath:path];
+                if (sFH) [sFH seekToEndOfFile];
+                if (!sFH) return;               // 连句柄都拿不到：本条放弃，下一条再试
+            }
+            // v1.2.40 语义保留：超 1MB 轮转（长期开日志防无限增长写爆盘）
+            if ([attrs fileSize] > 1024 * 1024) {
+                [sFH closeFile];
+                sFH = nil;
+                [fm removeItemAtPath:path error:nil];
+                [fm createFileAtPath:path contents:nil attributes:nil];
+                sFH = [NSFileHandle fileHandleForWritingAtPath:path];
+                if (!sFH) return;
+                [sFH seekToEndOfFile];
+            }
+            [sFH writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+        } @catch (id e) {}   // 单条写失败不影响后续（句柄恒不置 nil，交由下一次 stat 自愈）
     });
 }
 
@@ -137,7 +141,13 @@ static const CGFloat WI_PANEL_H   = 932.0;  // 竖屏物理面板高
 // SOISM 实锤"盖得住前台 App"。语义只升不降（系统本给更高层级则不动，避免压低引出新问题）。
 static const CGFloat WI_ISLAND_LEVEL = 1100.0;
 static BOOL WISBReady = NO;                                            // SB 启动稳定闸门
-static NSString *const kWIDelayKey = @"NotifIslandPersistDelay";       // 延迟秒数，默认 2.0（v1.2.8）
+// v1.2.97 优化：上岛延迟改为"加载时读一次"的静态量。
+// 旧实现（v1.2.8 起）在**每条通知**的注册入口都去问 `[NSUserDefaults standardUserDefaults]
+// objectForKey:@"NotifIslandPersistDelay"` —— 但 ①设置页从来没有这个键，②roothide 下 SB 的
+// standard 域看的是 rootfs 层空域、读不到我们 jbroot 里的 plist（本项目 v1.2.28-34 已实锤）→
+// 那次查询恒返回 nil，纯属每条通知白付一次跨进程偏好查询。语义不变（默认 2.0）；
+// 将来若要加档位，往 prefs plist 写 "delay"（数字）即可，注销生效。
+static NSTimeInterval WIPrefDelay = 2.0;
 
 static void WIMarkOurs(id el, NSString *bid) {
     objc_setAssociatedObject(el, &kWIOursKey, bid, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -149,7 +159,11 @@ static NSString *WIBidOf(id el) {
 // 视图 getter 的显隐判定一律用它，不碰我们自维护的 WILastMode 状态表——
 // 状态表被清理/时序差半拍时 getter 会误判（v1.2.39-45 主岛数字消失的根因链）
 static long long WILiveMode(id provider) {
-    SEL sel = NSSelectorFromString(@"layoutMode");
+    // v1.2.97 优化：SEL 只解析一次。本函数在**布局热路径**上（trailingView getter 每帧 2~3 次、
+    // 转场回调各一次），旧版每次 NSSelectorFromString 都是一次运行时哈希查找，纯白烧。
+    // 惰性赋值存在良性竞态（多线程同时算出的 SEL 恒相同），无需加锁。
+    static SEL sel = NULL;
+    if (!sel) sel = NSSelectorFromString(@"layoutMode");
     if ([provider respondsToSelector:sel]) {
         return ((long long (*)(id, SEL))objc_msgSend)(provider, sel);
     }
@@ -564,7 +578,12 @@ static NSString *WITimeString(NSDate *t) {
 // 计数段（trailing）宽度 = 数字实际渲染宽 —— 与 sizeThatFitsSize 协商同源。
 // 一位数比原固定 20 窄、三位数更宽，天然贴合"药丸宽度自适应"，不再靠魔数。
 static UIFont *WIPillFont(void) {
-    return [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
+    // v1.2.97 优化：缓存单例。旧版每次调用都新建字体对象，而调用点普遍写成
+    // `if (lb.font != f) lb.font = f;`（"没变不写"纪律）——指针比较一旦不成立，这个守卫
+    // 就**每帧都判不等** → 每帧重设字体 → 每帧触发一次重排。缓存后指针恒等，守卫才真正生效。
+    static UIFont *f = nil;
+    if (!f) f = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
+    return f;
 }
 // v1.2.91 CPU：本函数在布局热路径（trailingView getter + sizeThatFits）每帧可能被调，
 // 文本没变就不重复做 Core Text 测量（v1.2.40"没变不动"纪律的延伸）
@@ -1250,16 +1269,17 @@ static void WIUpdateLandscapeIsland(void) {
 - (CGSize)sizeThatFitsSize:(CGSize)suggested forProvidedView:(UIView *)v inLayoutMode:(long long)mode {
     (void)suggested;                       // 框架建议尺寸不参与决策（我们按内容返宽）
     CGSize orig = %orig;
+    // v1.2.97 优化：只有药丸态(mode=2)参与宽度协商 → 其余模式直接原样返回，
+    // 连下面两次 associated object 读取都省掉（本方法每帧被框架调用，v1.2.89 实测单会话 174 次）。
+    if (mode != 2) return orig;
     UIView *lead = objc_getAssociatedObject(self, &kWILeadingKey);
     UILabel *trail = objc_getAssociatedObject(self, &kWITrailingKey);
     if (!lead && !trail) return orig;      // 非我们的元素：完全沿用框架默认实现
     CGFloat hh = (orig.height > 1.0) ? orig.height : WI_PILL_H;   // 高度返 0 框架无所适从
-    if (mode == 2) {
-        if (v == lead) return CGSizeMake(WI_LEAD_PILL_W, hh);
-        if (v == (UIView *)trail) {        // 计数段：数字实际渲染宽（隐藏/无文本 = 0）
-            if (trail.hidden || ![trail.text length]) return CGSizeMake(0.0, hh);
-            return CGSizeMake(WITrailWidthForText(trail.text), hh);
-        }
+    if (v == lead) return CGSizeMake(WI_LEAD_PILL_W, hh);
+    if (v == (UIView *)trail) {            // 计数段：数字实际渲染宽（隐藏/无文本 = 0）
+        if (trail.hidden || ![trail.text length]) return CGSizeMake(0.0, hh);
+        return CGSizeMake(WITrailWidthForText(trail.text), hh);
     }
     return orig;
 }
@@ -1624,6 +1644,12 @@ static void WIReadPrefs(void) {
         // v1.2.75：横屏常驻副岛（默认开=横屏补一个只带图标的小岛；关=横屏什么都不显示）
         id lsc = d[@"showInLandscape"];
         WIPrefShowInLandscape = lsc ? [lsc boolValue] : YES;
+        // v1.2.97：上岛延迟秒数（键不存在 = 保持默认 2.0；数字/字符串都收，范围钳 1~60）
+        id dl = d[@"delay"];
+        if ([dl respondsToSelector:@selector(doubleValue)]) {
+            double dv = [dl doubleValue];
+            if (dv >= 1.0 && dv <= 60.0) WIPrefDelay = dv;
+        }
         // v1.2.82：横屏岛落点 = 物理面板坐标（数字=竖幅截图逻辑坐标 /3 直读；v1.2.79 的
         // landscapeRightInset/TopInset 语义与公式拧 180° 已废弃，换 landscapeX/Y 直观语义）
         id lx = d[@"landscapeX"];
@@ -1706,8 +1732,8 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     }
     // v1.2.8：兜底 6s→2s（老板定档）。2s 注册时自身 alert 通常还在显示，药丸被框架压着
     // 不抢屏；alert 收起瞬间框架自然把它 UP——正好实现"alert 收回时上岛"。
-    NSNumber *d = [[NSUserDefaults standardUserDefaults] objectForKey:kWIDelayKey];
-    NSTimeInterval delay = d ? [d doubleValue] : 2.0;
+    // v1.2.97：改读加载期静态量（原来这里每条通知都走一次注定为 nil 的 NSUserDefaults 跨进程查询）
+    NSTimeInterval delay = WIPrefDelay;
     if (delay < 1.0) delay = 1.0;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ WIRegisterWhenReady(bid, 0); });
