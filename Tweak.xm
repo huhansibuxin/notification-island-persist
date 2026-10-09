@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.96
+// NotificationIslandPersist v1.2.93
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -55,7 +55,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.96"
+#define WI_VERSION @"1.2.93"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -138,13 +138,6 @@ static const CGFloat WI_PANEL_H   = 932.0;  // 竖屏物理面板高
 static const CGFloat WI_ISLAND_LEVEL = 1100.0;
 static BOOL WISBReady = NO;                                            // SB 启动稳定闸门
 static NSString *const kWIDelayKey = @"NotifIslandPersistDelay";       // 延迟秒数，默认 2.0（v1.2.8）
-// v1.2.94（老板定版）：语音/视频通话邀请通知的"振铃窗口"——此窗口内绝不上岛，
-// 窗口结束（= 铃声必然已停）才注册药丸。取值覆盖微信来电未接振铃时长（≈30s）。
-// ⭐ v1.2.96 语义修正：表里存的改为**截止时刻（deadline，未来的时间点）**，不再是"命中时刻"。
-//   判据一律用 timeIntervalSinceNow > 0；每次来电通知都把截止时刻往后推（新来电续窗），
-//   老定时器凭 deadline 令牌识别"我这份已过期"自行退场 → 根除"上一通电话的定时器把这一通
-//   的窗口清掉、提前上岛打断铃声"的竞态（v1.2.95 日志 05:38:16 实锤）。
-static const NSTimeInterval WI_CALL_RING_HOLD = 30.0;
 
 static void WIMarkOurs(id el, NSString *bid) {
     objc_setAssociatedObject(el, &kWIOursKey, bid, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -292,20 +285,6 @@ static NSMutableSet<NSString *> *WIFailedBIDs = nil; // v1.2.24：图标获取�
 static NSMutableDictionary<NSString *, NSString *> *WILastMsg = nil;      // bid -> 最后一条消息内容
 static NSMutableDictionary<NSString *, NSDate *> *WILastMsgTime = nil;   // bid -> 最后一条消息到达时间
 static NSMutableDictionary<NSString *, NSString *> *WILastSender = nil;  // v1.2.56 bid -> 发送人（BBContent.title）
-// v1.2.94：通话邀请 hold 表 —— bid -> **截止时刻**（deadline，未来时间点；v1.2.96 语义修正）。
-// 窗口内任何注册路径（兜底定时/alert 收起 flush/残留重建）都被拦下，保证来电铃声播完前绝不上岛。
-// 只主线程读写（与 WILastMsg 同款：唯一写点在 notification 入口的主线程块内）。
-// ⭐ v1.2.96：本表**只按时间过期，任何清理路径（invalidate/下岛/打开 App/划掉）都不许删它**——
-//   v1.2.95 日志 05:38:05 / 05:38:32 实锤：清理把 hold 抹掉后，紧随其后的注册/STALE-DEAD 重建
-//   就一路放行，铃声被打断。改由定时器与时间自然过期两条路收场。
-static NSMutableDictionary<NSString *, NSDate *> *WICallHold = nil;
-
-// v1.2.96：振铃窗口是否仍在生效（deadline 语义）。非主线程只读也安全（NSDate getter 幂等）。
-static inline BOOL WICallHoldActive(NSString *bid) {
-    if (!bid) return NO;
-    NSDate *d = WICallHold[bid];
-    return d ? ([d timeIntervalSinceNow] > 0) : NO;
-}
 
 // 把某个 UIImageView 登记到 bid 的槽位（主线程调用）
 static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
@@ -753,13 +732,6 @@ static void WIRegisterPill(NSString *bid) {
         @try {
             if (!WIGateOpen) return;   // v1.2.91 非 iOS16 零动作（双保险）
             if (!WIApertureVC) { WILog(@"WIRegister: no aperture VC, abort"); return; }
-            // ⭐ v1.2.94 起（老板定版）、v1.2.96 改 deadline 判据：语音/视频通话的振铃窗口内禁止
-            // 一切注册。本方法是唯一注册出口 → 在此拦一道即覆盖全部路径（2s/6s 兜底、alert 收起
-            // FLUSH、残留元素重建），保证来电铃声播完前不会因注册元素抢占来电呈现而打断来铃。
-            if (WICallHoldActive(bid)) {
-                WILog(@"REGISTER blocked bid=%@ (call ringtone hold)", bid);
-                return;
-            }
             if (WIAssertions[bid]) {
                 // v1.2.46：死元素检测——用户划掉药丸后框架走自己的通道拆元素（不走我们能
                 // 观察到的 assertion invalidate，ASSERT-INVALIDATED 全天零条实锤），表里
@@ -836,7 +808,7 @@ static void WIFlushPendingPills(void) {
         for (NSString *bid in WICounts) {
             if ([WICounts[bid] integerValue] >= 1 && !WIAssertions[bid]) {
                 WILog(@"FLUSH on alert-collapse bid=%@", bid);
-                WIRegisterPill(bid);   // v1.2.94：通话振铃窗口内的拦截在 WIRegisterPill 入口统一做
+                WIRegisterPill(bid);
             }
         }
     });
@@ -859,8 +831,6 @@ static void WICleanupPillState(NSString *bid) {
     // 下岛一次泄漏一组视图（药丸图标 + leading 图标 + 横屏图标），且后台取图回调到位后还会
     // 给已下屏的视图刷图（纯无用功）。视图本体由 superview 释放链自然回收。
     [WIIconSlots removeObjectForKey:bid];
-    // ⭐ v1.2.96：**不再清 WICallHold**——本函数被 invalidate（打开 App / STALE-DEAD 重建 / 划掉）
-    // 等路径调用，v1.2.95 日志实锤"清 hold → 紧随的注册放行 → 打断铃声"。振铃窗口只按时间过期。
     WILog(@"CLEANED pill bid=%@", bid);
     // v1.2.75：下岛/划掉/打开 App 同步收横屏岛（下岛语义与竖屏一致）——异步重排，
     // 避免在本函数（invalidate 同步路径）里重入 pick 下一个 bid
@@ -1689,32 +1659,7 @@ static void WIReadPrefs(void) {
 // 通知到达统一入口（v1.2.19：计数只走 bulletin 这一路；banner 路不带 count）。
 // v1.2.18 实机日志钉死：每条真实消息 bulletin 先入库、banner 后到，双路都计数 = 翻倍。
 // v1.2.28：黑名单删除——白名单语义天然覆盖（不在 enabledApps = 不常驻），无需第二张网。
-
-// ---------- v1.2.94：语音/视频通话邀请识别（老板需求：要响铃的通知不上岛） ----------
-// 场景：微信（官方 com.tencent.xin / 改包 com.tencent.qy.xin，双 App 同源）来语音或视频通话时，
-// 弹的通知是"要响铃"的那条；若按普通消息在 2s/6s 上岛，注册元素的动作会抢占原生来电呈现
-// → 打断来铃（老板实机确认）。判据只用通知文案（不带任何 bid / 版本硬编码 → 双微信通吃、
-// 升级不失效）：
-//   ① "视频通话" / "语音通话"（微信邀请文案的固定四字词，普通聊天几乎不会出现整词）
-//   ② "通话邀请" / "正在呼叫"
-//   ③ "邀请你" + "通话"（拆词兜底，防文案微调）
-// 仅主线程调用。参数 = 本条通知的发送人 / 正文（直接传参，不读 WILastMsg 字典——
-// 微信存在无正文通知，字典会残留上一条的内容 → 会拿旧文案误判）。
-static BOOL WIIsCallNotification(NSString *sender, NSString *msg) {
-    NSMutableString *txt = [NSMutableString string];
-    if ([sender isKindOfClass:[NSString class]]) [txt appendString:sender];
-    if ([msg isKindOfClass:[NSString class]]) [txt appendString:msg];
-    if (![txt length]) return NO;
-    if ([txt rangeOfString:@"视频通话"].location != NSNotFound) return YES;
-    if ([txt rangeOfString:@"语音通话"].location != NSNotFound) return YES;
-    if ([txt rangeOfString:@"通话邀请"].location != NSNotFound) return YES;
-    if ([txt rangeOfString:@"正在呼叫"].location != NSNotFound) return YES;
-    if ([txt rangeOfString:@"邀请你"].location != NSNotFound &&
-        [txt rangeOfString:@"通话"].location != NSNotFound) return YES;
-    return NO;
-}
-
-static void WINotificationArrived(NSString *bid, BOOL count, NSString *msgText, NSString *senderText) {
+static void WINotificationArrived(NSString *bid, BOOL count) {
     if (!bid || ![bid length]) bid = @"unknown";
     if (!WIPrefEnabled) return; // 总开关关：全链路零痕迹
     if (![WIPersistentBIDs containsObject:bid]) { // v1.2.25：白名单外不常驻（老板语义：打开=常驻，关闭=不常驻）
@@ -1728,59 +1673,7 @@ static void WINotificationArrived(NSString *bid, BOOL count, NSString *msgText, 
     }
     // v1.2.2：收到通知立刻后台预取图标（DYN 同款时机——视图 getter 零重活的前提）
     WIFetchIconAsync(bid);
-    // ⭐ v1.2.94/95/96（老板定版）：语音/视频通话邀请 = 要响铃的那条 → 铃响期间绝不占岛。
-    // 位置铁律（v1.2.95 实机日志修复）：本判定必须放在「已有药丸」分支【之前】——那个分支里的
-    // STALE-DEAD 子路径会「拆元素 + 立刻重新注册」，而注册/拆装元素正是打断来铃的动作。
-    // v1.2.94 实测日志 05:24:44：来电文案通知走的就是 STALE-DEAD → invalidate + re-register →
-    // 铃声立停；当时 hold 判定写在它后面，根本轮不到（老板实测"还是会被打断"的根因）。
-    // ⭐ v1.2.96 补上"已经存在的药丸"这一半（v1.2.95 实测"偶尔 6 秒收回打断铃声"的真凶）：
-    //   药丸在岛上时来电 → 系统只是把它**压下去**让位给来电横幅（05:37:46 NATIVE-EL pill DOWN），
-    //   横幅 6 秒收起时把我们的元素**原样还回岛上**（05:37:52 NATIVE-EL pill UP）——这次"回呈现"
-    //   把来电通知挤出灵动岛 → 铃声随之断掉。所以来铃时必须**真的把元素摘掉**（不是压下去），
-    //   岛上没有我们的元素 → 无可回呈现 → 铃声完整播完。计数照常累计、快照回填一条不丢。
-    // 命中后：不注册、不重建、不留元素；
-    //   · 窗口内（30s）：一切注册/重建被拦（WIRegisterPill 入口 + 本函数 assertion 分支）；
-    //   · 窗口结束（铃声必然已停）→ 定时器解锁并注册上岛；
-    //   · 窗口内 alert 收起触发的 FLUSH 同样被拦（统一拦在 WIRegisterPill 入口）。
-    // 普通消息不走这里，仍按设置里的 2s/6s 上岛。
-    if (WIIsCallNotification(senderText, msgText)) {
-        // ① 先落窗口（同步）——此后任何注册路径（2s/6s 兜底、FLUSH、STALE-DEAD 重建）都被拦。
-        //    窗口 = deadline（未来时刻）：每次来电通知都往后推 → 新来电自动续窗。
-        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:WI_CALL_RING_HOLD];
-        WICallHold[bid] = deadline;
-        WILog(@"CALL notif bid=%@ → hold island %ds (ringtone first)", bid, (int)WI_CALL_RING_HOLD);
-        // ② 药丸此刻若在岛上 → 下一轮 runloop 走框架正式作废通道摘掉（与 STALE-DEAD 同款时序：
-        //    不插进框架正在做的来电转场里；横幅约 6 秒才收起，一轮 runloop 完全来得及）。
-        if (WIAssertions[bid]) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                @try {
-                    if (!WIAssertions[bid]) return;
-                    NSNumber *savedCount = WICounts[bid];
-                    WIInvalidatePill(bid);
-                    if (savedCount) WICounts[bid] = savedCount;
-                    WILog(@"CALL: pill taken down bid=%@ (ringtone first)", bid);
-                } @catch (id e) { WILog(@"CALL take-down exception: %@", e); }
-            });
-        }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(WI_CALL_RING_HOLD * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            // ⭐ v1.2.96 令牌校验：期间又来过一通电话 → 表里已是更晚的 deadline → 我这份作废，
-            // 既不解锁也不注册（交给那一份自己的定时器）。根除"上一通的老定时器把这一通的
-            // 窗口清掉、提前上岛"的竞态（v1.2.95 日志 05:38:16 实锤）。
-            NSDate *cur = WICallHold[bid];
-            if (!cur || ![cur isEqualToDate:deadline]) return;
-            [WICallHold removeObjectForKey:bid];
-            WIRegisterWhenReady(bid, 0);
-        });
-        return;
-    }
     if (WIAssertions[bid]) {
-        // ⭐ v1.2.95/96：振铃窗口内不碰元素——本分支的 STALE-DEAD 子路径会"拆 + 重新注册"，
-        // 属打断来铃的动作。窗口内（含普通消息在来电期间到达）统一跳过，等窗口结束再走。
-        if (WICallHoldActive(bid)) {
-            WILog(@"CALL hold: skip assertion branch bid=%@", bid);
-            return;
-        }
         // v1.2.47：划掉检测前移（v1.2.46 修复失效的根因）——v1.2.46 把死元素检测放在
         // WIRegisterPill 里，但本入口在残留 assertion 存在时直接 WIUpdatePill 后提前
         // return，WIRegisterPill 根本不会被调（STALE-DEAD 全天零条实锤）。用户划掉药丸
@@ -1862,7 +1755,7 @@ static void WINotificationArrived(NSString *bid, BOOL count, NSString *msgText, 
             if (WIPrefLogging) WILog(@"BULLETIN msg len=%ld bid=%@ first=%@",
                                      (long)[msgText length], bid,
                                      [msgText length] ? [msgText substringToIndex:MIN((NSUInteger)20, [msgText length])] : @"-");
-            WINotificationArrived(bid, YES, msgText, senderText);
+            WINotificationArrived(bid, YES);
         });
     } @catch (id e) { WILog(@"BBServer addBulletin exception: %@", e); }
     return r;
@@ -2031,7 +1924,6 @@ static void WINotificationArrived(NSString *bid, BOOL count, NSString *msgText, 
     WILastMode   = [NSMutableDictionary dictionary];
     WILastMsg = [NSMutableDictionary dictionary];     // v1.2.49 大窗信息卡内容源
     WILastSender = [NSMutableDictionary dictionary];  // v1.2.56 发送人
-    WICallHold = [NSMutableDictionary dictionary];    // v1.2.94/96 通话邀请 hold（bid -> deadline 未来时刻）
     WILeadViews = [NSMutableDictionary dictionary];   // v1.2.51 bid -> leading 容器登记（事件驱动同步用）
     WILastMsgTime = [NSMutableDictionary dictionary];
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
