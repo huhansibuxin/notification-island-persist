@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.94
+// NotificationIslandPersist v1.2.95
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -55,7 +55,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.94"
+#define WI_VERSION @"1.2.95"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -1714,7 +1714,34 @@ static void WINotificationArrived(NSString *bid, BOOL count, NSString *msgText, 
     }
     // v1.2.2：收到通知立刻后台预取图标（DYN 同款时机——视图 getter 零重活的前提）
     WIFetchIconAsync(bid);
+    // ⭐ v1.2.94/95（老板定版）：语音/视频通话邀请 = 要响铃的那条 → 绝不提前上岛。
+    // 位置铁律（v1.2.95 实机日志修复）：本判定必须放在「已有药丸」分支【之前】——那个分支里的
+    // STALE-DEAD 子路径会「拆元素 + 立刻重新注册」，而注册/拆装元素正是打断来铃的动作。
+    // v1.2.94 实测日志 05:24:44：来电文案通知走的就是 STALE-DEAD → invalidate + re-register →
+    // 铃声立停；当时 hold 判定写在它后面，根本轮不到（老板实测"还是会被打断"的根因）。
+    // 命中后：只保留计数（上面已 +1）与图标预取，不注册、不拆装、不碰任何元素；
+    //   · 窗口内（30s）：一切注册/重建被拦（WIRegisterPill 入口 + 本函数 assertion 分支）；
+    //   · 窗口结束（铃声必然已停）→ 定时器解锁并注册上岛；
+    //   · 窗口内 alert 收起触发的 FLUSH 同样被拦（统一拦在 WIRegisterPill 入口）。
+    // 普通消息不走这里，仍按设置里的 2s/6s 上岛。
+    if (WIIsCallNotification(senderText, msgText)) {
+        WICallHold[bid] = [NSDate date];
+        WILog(@"CALL notif bid=%@ → hold island %ds (ringtone first)", bid, (int)WI_CALL_RING_HOLD);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(WI_CALL_RING_HOLD * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [WICallHold removeObjectForKey:bid];   // 窗口结束即解锁（先清 hold 再注册，避免自锁）
+            WIRegisterWhenReady(bid, 0);
+        });
+        return;
+    }
     if (WIAssertions[bid]) {
+        // ⭐ v1.2.95：振铃窗口内不碰元素——本分支的 STALE-DEAD 子路径会"拆 + 重新注册"，
+        // 属打断来铃的动作。窗口内（含普通消息在来电期间到达）统一跳过，等窗口结束再走。
+        NSDate *hold = WICallHold[bid];
+        if (hold && [[NSDate date] timeIntervalSinceDate:hold] < WI_CALL_RING_HOLD) {
+            WILog(@"CALL hold: skip assertion branch bid=%@", bid);
+            return;
+        }
         // v1.2.47：划掉检测前移（v1.2.46 修复失效的根因）——v1.2.46 把死元素检测放在
         // WIRegisterPill 里，但本入口在残留 assertion 存在时直接 WIUpdatePill 后提前
         // return，WIRegisterPill 根本不会被调（STALE-DEAD 全天零条实锤）。用户划掉药丸
@@ -1743,23 +1770,6 @@ static void WINotificationArrived(NSString *bid, BOOL count, NSString *msgText, 
             return;
         }
         dispatch_async(dispatch_get_main_queue(), ^{ WIUpdatePill(bid); });
-        return;
-    }
-    // ⭐ v1.2.94（老板定版）：语音/视频通话邀请 = 要响铃的那条 → 绝不在 2s/6s 上岛。
-    // 走到这里 = 该 bid 当前没有存活药丸、需要新注册（已有药丸的分支在上面，只刷数字，
-    // 没有任何注册动作，不打扰来电）→ 用"振铃窗口"把它整段拦下：
-    //   · 窗口内：不注册（来铃期间不会有任何动作）；
-    //   · 窗口结束（30s，铃声必然已停）→ 定时器解锁并注册上岛，未读计数照常在（前面已 +1）；
-    //   · 窗口内 alert 收起触发的 FLUSH 同样被拦（统一拦在 WIRegisterPill 入口）。
-    // 普通消息不走这里，仍按设置里的 2s/6s 上岛。
-    if (WIIsCallNotification(senderText, msgText)) {
-        WICallHold[bid] = [NSDate date];
-        WILog(@"CALL notif bid=%@ → hold island %ds (ringtone first)", bid, (int)WI_CALL_RING_HOLD);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(WI_CALL_RING_HOLD * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            [WICallHold removeObjectForKey:bid];   // 窗口结束即解锁（先清 hold 再注册，避免自锁）
-            WIRegisterWhenReady(bid, 0);
-        });
         return;
     }
     // v1.2.8：兜底 6s→2s（老板定档）。2s 注册时自身 alert 通常还在显示，药丸被框架压着
