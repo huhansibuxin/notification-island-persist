@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.114
+// NotificationIslandPersist v1.2.115
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.114"
+#define WI_VERSION @"1.2.115"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -419,26 +419,30 @@ static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
     if (![arr containsObject:iv]) [arr addObject:iv];
 }
 
-// ---------- 图标圆角（照灵动通知 setIconViewCornerRadius: 的思路） ----------
-// 灵动通知调系统 NCBadgedIconView 的 setIconViewCornerRadius:，我们自绘 UIImageView，
-// 等价做法就是直接设 layer 圆角。radius 取「边长 × 比例」，跟着图标尺寸走，改一个比例就能调松紧。
-// v1.2.113 用 0.30（24pt→7.2pt）：实机确实变圆了，但只是"四角变光滑"，老板 2026-10-24 定档试正圆。
-static const CGFloat WI_ICON_CORNER_RATIO = 0.5;    // 0.5 = 正圆；0.30 = 圆角方形（iOS 图标标准约 0.2237）
+// ---------- 图标圆角（老板要的就是药丸里那个 App 图标的圆角） ----------
+// ⭐ 照灵动通知 1.4.0 的做法：反汇编 `CallAssistNotificationCompactIconView -initWithIcon:` 实锤
+//   `fmov d0, #12.00000000` → 它给图标视图设的圆角半径就是**固定 12pt**（它图标 24pt ⇒ 正好正圆）。
+//   所以这里同样取 12，但加两条保护：不超过短边一半（否则超大半径会画出怪形状）。
+// 另一个前提：图源。系统 SBIconController 渲染出来的图标**本身已套过圆角 mask**（四角透明），
+//   半径再大也只能裁到空气 → 所以 v1.2.115 起优先用 bundle 里的原始方形 png（pathE）。
+static const CGFloat WI_ICON_CORNER_MAX_R = 12.0;   // 与灵动通知同值
 
 // 幂等：可以反复调用（复位 frame 后再补一次也不会出问题）
 // where：调用点标记（字符串字面量，指针唯一），每个来源只记一次日志——用来确认药丸/副岛/横屏
-// 到底是哪一处图标真正上屏（老板要求"看日志是哪一个命中的"）。仅 WILog 打点，受调试开关控制。
+// 到底是哪一处图标真正上屏。仅 WILog 打点，受调试开关控制。
 static void WIApplyIconCorner(UIImageView *iv, const char *where) {
     if (!iv) return;
-    CGFloat side = iv.bounds.size.width;
-    if (side <= 0.5) side = iv.frame.size.width;
-    if (side <= 0.5) return;                 // 尺寸还没定：等 frame 定下来再补（见 WISnapToPill）
-    CGFloat r = side * WI_ICON_CORNER_RATIO;
+    CGFloat w = iv.bounds.size.width, h = iv.bounds.size.height;
+    if (w <= 0.5 || h <= 0.5) { w = iv.frame.size.width; h = iv.frame.size.height; }
+    if (w <= 0.5 || h <= 0.5) return;        // 尺寸还没定：等 frame 定下来再补（见 WISnapToPill）
+    CGFloat side = (w < h) ? w : h;
+    CGFloat r = side * 0.5;
+    if (r > WI_ICON_CORNER_MAX_R) r = WI_ICON_CORNER_MAX_R;   // 上限 12（超过短边一半会画歪）
     iv.clipsToBounds = YES;
     iv.layer.masksToBounds = YES;
     iv.layer.cornerRadius = r;
     if ([iv.layer respondsToSelector:@selector(setCornerCurve:)]) {
-        iv.layer.cornerCurve = kCACornerCurveContinuous;   // 连续曲率，观感与系统图标一致
+        iv.layer.cornerCurve = kCACornerCurveContinuous;      // 正圆时两种曲率等价
     }
     static const void *sSeen[6] = {0};
     static int sSeenN = 0;
@@ -574,8 +578,51 @@ static UIImage *WIRenderIconFromAppIcon(id appIcon, NSString *bid) {
 // ⭐ v1.2.91：v1.2.28 的"通知附件头像"（头像 A 路 + WICircleCropImage）整体删除——老板实机
 // 确认此路从未取到图，但每条通知都要走 primaryAttachment KVC + 主线程登记 + 可能作废缓存
 // 重取，属纯空消 CPU。微信统一走下面的 App 图标路径（pathD = 唯一实机命中的路）。
+// ⭐ v1.2.115 pathE：直接读 App bundle 里的原始方形 AppIcon png。
+// 为什么必须换图源：pathD 返回的是 SBIconController **已经套过圆角 mask** 的渲染图，
+// 图片本身四角就是圆角 + 透明 ⇒ 我们再怎么调 layer.cornerRadius，能裁到的只是空气，
+// 视觉上永远停在"四角变光滑"，变不成正圆（老板 1.2.113/114 两版实测确认）。
+// 方形原图 + 圆形裁剪才真的出正圆。
+static UIImage *WIIconFromBundleSquare(NSString *bid) {
+    if (!bid) return nil;
+    Class proxyCls = NSClassFromString(@"LSApplicationProxy");
+    if (!proxyCls) return nil;
+    id proxy = WICallArg1(proxyCls, NSSelectorFromString(@"applicationProxyForIdentifier:"), bid);
+    if (!proxy) return nil;
+    NSURL *url = nil;
+    @try { url = [proxy valueForKey:@"bundleURL"]; } @catch (id e) {}
+    if (![url isKindOfClass:[NSURL class]]) return nil;
+    NSString *dir = [url path];
+    if (![dir length]) return nil;
+    // 优先标准命名（App Store 安装后 bundle 里通常保留 loose png）
+    NSArray *names = @[@"AppIcon60x60@3x.png", @"AppIcon60x60@2x.png",
+                       @"Icon-60@3x.png", @"Icon-60@2x.png", @"AppIcon76x76@2x~ipad.png"];
+    for (NSString *n in names) {
+        UIImage *i = [UIImage imageWithContentsOfFile:[dir stringByAppendingPathComponent:n]];
+        if ([i isKindOfClass:[UIImage class]] && i.size.width > 1.0) return i;
+    }
+    // 兜底：扫目录里所有 AppIcon*.png，取像素最大的那张（分辨率优先）
+    NSArray *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil];
+    UIImage *best = nil;
+    CGFloat bestPx = 0.0;
+    for (NSString *f in files) {
+        if (![f hasPrefix:@"AppIcon"] || ![f hasSuffix:@".png"]) continue;
+        UIImage *i = [UIImage imageWithContentsOfFile:[dir stringByAppendingPathComponent:f]];
+        if (![i isKindOfClass:[UIImage class]]) continue;
+        CGFloat px = i.size.width * i.scale;
+        if (px > bestPx) { bestPx = px; best = i; }
+    }
+    return best;
+}
+
 static UIImage *WIFetchIconSync(NSString *bid) {
     UIImage *img = nil;
+
+    // E. v1.2.115：先取方形原图（圆角/正圆裁剪才有意义），取不到再回退 pathD 的圆角渲染图
+    img = WIIconFromBundleSquare(bid);
+    if (img) {
+        WILog(@"ICON pathE ok bid=%@ px=%.0f", bid, img.size.width * img.scale);
+    }
 
     // D. SBIconController → iconModel（KVC 直取 _iconModel ivar）→ applicationIconForBundleIdentifier:
     //    → generateIconImageWithInfo: 渲染（唯一实机命中的路径）
