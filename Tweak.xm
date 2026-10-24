@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.122
+// NotificationIslandPersist v1.2.123
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.122"
+#define WI_VERSION @"1.2.123"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -609,7 +609,6 @@ static void WIFetchIconAsync(NSString *bid) {
 static char kWILeadingKey;  // 元素 -> leading 容器（v1.2.50 单实例复用）
 static char kWITrailingKey; // 元素 -> trailing（计数）视图（v1.2.50 单实例复用，hidden+零宽表达无计数）
 static char kWITrailCountKey; // v1.2.91：trailing label -> 已渲染的计数值（布局热路径去重缓存）
-static char kWILastBidKey;    // v1.2.122：trailing label -> bid（WITrailCountLabel.setFrame: 右缘贴边要读 mode）
 // v1.2.90：药丸态 leading 段宽 —— 框架经 sizeThatFitsSize:forProvidedView:inLayoutMode: 协商。
 // v1.2.89 日志 174 次实锤：药丸态框架【只问 LEAD / TRAIL，minimal 零次】→ 药丸宽度就是这两段之和；
 // 之前一直改 minimal 视图当然纹丝不动（"怎么改都不变窄"真凶）。原段宽 32（v1.2.51 复位值），
@@ -617,18 +616,21 @@ static char kWILastBidKey;    // v1.2.122：trailing label -> bid（WITrailCount
 static const CGFloat WI_LEAD_PILL_W = 26.0;
 static const CGFloat WI_LEAD_ICON_W = 24.0;   // 段内图标边长（保持不缩）
 
-// ---------- 药丸两侧缝隙：机理与做法（v1.2.117~122 六轮探针实测定论） ----------
+// ---------- 药丸两侧缝隙：机理与做法（v1.2.117~123 七轮探针实测定论） ----------
 // 实测（window 坐标）：框架把 leading 容器放在距胶囊左缘 8pt、数字右缘距胶囊右缘 13.7pt。
 // 整条视图链 clipsToBounds 全为 0（内容视图到元素视图都不裁）⇒ 我们自己的子视图往外溢不会被切。
-// ⭐ 右边 13.7 的真相（121/122 实锤）：框架给 trailing label 的**固定右 inset 13.7**，
-//   与胶囊宽无关（121 改 outsets 后 xin 185 / qy 189 两种宽下 rightGap 都恒 13.7）⇒
-//   transform（119）/段宽+6（120）/outsets 收紧（121，xin 只窄 4/qy 没动，不可预测）全废。
-// ⭐ 解法（122）：WITrailCountLabel 子类重写 setFrame:，药丸态把框架设的 frame 右缘当场
-//   推到 sup 右缘（sup 与 caps 同 frame ⇒ 即贴胶囊右缘）——框架只"设"frame、不校验行为逻辑。
-// ⭐ 左边：框架只重设**容器** frame，不动容器内子视图 ⇒ 图标在 leading 容器内偏移稳定生效。
-static const CGFloat WI_ICON_SHIFT_LEFT   = 3.0;   // v1.2.121：老板实机 120"左边缝隙窄了点"⇒ 图标右移 1pt 调宽（119 用 7pt 太贴）
-// v1.2.121：WI_COUNT_SHIFT_RIGHT 已删——120 实锤段宽协商无效（胶囊宽 189 纹丝不动）；
-// 数字右移最终走 WITrailCountLabel.setFrame: 拦截（122，见下方子类注释）
+// ⭐ 右边 13.7（老板 2026-10-24 定档：不管了，保持系统默认，要最简单/零 CPU 方案）：
+//   七轮尝试全部证伪——transform（119）/段宽+6（120）/outsets 收紧（121，xin 只窄 4/qy
+//   没动，框架部分采纳不可预测）/setFrame: 拦截（122，我们赋值路径能拦但框架摆放路径不走
+//   UIView setFrame:，layer 直设/VC 层派发）。13.7 = 框架给 trailing label 的固定右 inset，
+//   与胶囊宽无关（xin 185/qy 189 两种宽下都恒 13.7）；布局协商在 VC 层
+//   （SAUILayoutSpecifyingElementViewController）。⚠️ 122 子类还引发大窗回归：转场期 sup
+//   未拉宽（185）时按 185 算 targetX 把数字钉中间，123 已整个删除。
+// ⭐ 左边（稳定生效，保留）：框架只重设**容器** frame，不动容器内子视图
+//   ⇒ 图标在 leading 容器内偏移（WIPillIconFrame）是唯一活下来的缝隙手段。
+static const CGFloat WI_ICON_SHIFT_LEFT   = 2.0;   // v1.2.123：老板定档"左边和最左边加宽 1pt"（3.0→2.0，缝隙 6→7pt）
+// v1.2.121/122：WI_COUNT_SHIFT_RIGHT、WITrailCountLabel 子类均已删——右边缝隙老板定档放弃
+// （保持系统默认，全部证伪过程见上方注释块）；WIUpdatePill 直刷上屏 trailing label 修计数竞态
 
 // 药丸态图标在 leading 容器内的位置（唯一来源，创建/复位统一走这里）
 static CGRect WIPillIconFrame(void) {
@@ -768,41 +770,22 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
             //（老板实锤"数字太大"），退出大窗时这里同步恢复药丸字体，防残留
             UIFont *pillFont = WIPillFont();
             if (tlb.font != pillFont) tlb.font = pillFont;
-            tlb.textAlignment = NSTextAlignmentRight;   // 右对齐保留（无害；label 宽=内容宽时无视觉效果）
+            tlb.textAlignment = NSTextAlignmentLeft;   // v1.2.123：右移全放弃，对齐回系统默认
         }
     }];
 }
 
-// v1.2.122：trailing 计数 label 子类——药丸态把框架设的 frame 右缘当场推到 sup 右缘
-// 实锤机理（v1.2.117~121 五轮探针 + 119/120/121 三次翻车对照）：
-//   · 框架每帧把 label 右缘放在 sup 右缘 −13.7（固定 inset，与胶囊宽无关——121 改 outsets
-//     后 xin 胶囊 185/qy 189 两种宽度下 rightGap 都恒 13.7）⇒ transform（119）/段宽+6（120）/
-//     outsets 收紧 13.7（121，xin 只窄 4/qy 没动，被框架部分采纳完全不可预测）三条路全废
-//   · 但 sup 与 caps 完全同 frame（117/120/121 日志实锤）⇒ 推至 sup 右缘 = 贴胶囊右缘
-//   · 框架只"设"frame、不校验我们重写的行为 ⇒ setFrame: 拦截每帧抢回右缘（与图标在
-//     leading 容器内偏移稳定生效同一原理：框架不动它不认识的行为逻辑）
-// ⚠️ 只修药丸态(2)：大窗(3)label 贴时间行右缘，由 _updateLabel:/转场回调专门摆位，不接管
-@interface WITrailCountLabel : UILabel
-@end
-
-@implementation WITrailCountLabel
-- (void)setFrame:(CGRect)f {
-    [super setFrame:f];
-    NSString *bid = objc_getAssociatedObject(self, &kWILastBidKey);
-    if (!bid) return;
-    if ([WILastMode[bid] integerValue] != 2) return;   // 只修药丸态
-    UIView *sup = self.superview;
-    if (!sup) return;
-    CGFloat supW = sup.bounds.size.width;
-    if (supW <= 1.0) return;                            // 未上屏/零宽容器不碰
-    CGFloat targetX = supW - f.size.width;              // 右缘贴 sup 右缘（= 胶囊右缘）
-    if (fabs(f.origin.x - targetX) > 0.1) {
-        CGRect nf = f;
-        nf.origin.x = targetX;
-        [super setFrame:nf];                            // 直调 super，防重入
-    }
-}
-@end
+// ---------- v1.2.117~122 右边缝隙攻坚全存档（结论：放弃，保持系统默认） ----------
+// 老板 2026-10-24 定档：右边数字与胶囊右缘的 13.7pt 空白**不管了**，系统默认宽度即可，
+// 要最简单/零 CPU 成本的方案。六轮尝试全部证伪，存档防后世再踩：
+//   · 119 transform 右移：无效（框架直接控制 label 位置）
+//   · 120 段宽+6+右对齐：无效（胶囊宽 189 纹丝不动，段宽协商对总宽零影响）
+//   · 121 outsets 收紧 13.7：不可预测（xin 胶囊只窄 4/qy 没动，框架部分采纳）
+//   · 122 setFrame: 拦截：我们自己的赋值路径能拦（xin 实证右缘精确贴边），但框架的摆放
+//     路径不走 UIView setFrame:（layer 直设/VC 层派发），qy 实证打回 13.7 原形
+//   · 真因：13.7 是框架给 trailing label 的固定右 inset，与胶囊宽无关（xin 185 / qy 189
+//     两种宽下都恒 13.7）；布局协商在 VC 层（SAUILayoutSpecifyingElementViewController）
+// 结论：接受系统默认。左边图标偏移稳定生效（框架只动容器 frame，不动容器内子视图）保留。
 
 // trailing：未读计数（v1.2.91 老板定版 B：宽 = 数字实际渲染宽，一位数比原固定 20 更窄）
 static UIView *WIBuildCountView(NSString *bid) {
@@ -811,13 +794,12 @@ static UIView *WIBuildCountView(NSString *bid) {
     NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
     CGFloat w = WITrailWidthForText(text);
 
-    WITrailCountLabel *lb = [[WITrailCountLabel alloc] initWithFrame:CGRectMake(0, 0, w, WI_PILL_H)];
-    objc_setAssociatedObject(lb, &kWILastBidKey, bid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);  // v1.2.122：setFrame: 拦截要读 bid
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, w, WI_PILL_H)];
     lb.textColor = [UIColor whiteColor];
     lb.font = WIPillFont();
     lb.text = text;
     lb.tag = 99;
-    lb.textAlignment = NSTextAlignmentRight;   // 右对齐（label 宽=内容宽时无视觉效果，无害冗余）
+    lb.textAlignment = NSTextAlignmentLeft;   // v1.2.123：右移全放弃，对齐回系统默认
     return lb;
 }
 
@@ -876,11 +858,31 @@ static UIView *WIBuildPillView(NSString *bid) {
 
 // v1.2.91：minimal 视图不上屏（框架只询问 leading/trailing 段）→ 本函数只刷文本，不再做
 // 宽度重排。药丸宽度 = sizeThatFitsSize 对 LEAD/TRAIL 协商 + 计数段 getter 现值决定。
+// v1.2.123：**必须同时刷上屏的 trailing label**（老板实锤"收到通知的同时滑一下通知中心，
+// 有时不计数"）——旧版只刷 minimal 占位（协议占位不上屏），上屏 label 靠框架重问
+// trailingView getter 才惰性更新；滑通知中心时框架不问 getter ⇒ 计数不刷。
+// trailing label 挂在 leading 容器的 superview（sup）下、tag=99。
+// ⚠️ 枚举直接子视图、禁用 viewWithTag:（递归会命中 minimal 容器内的同名 label，v1.2.117 实锤）。
 static void WIUpdatePill(NSString *bid) {
-    UIView *v = WIPillViews[bid];
-    if (!v) return;
-    UILabel *lb = (UILabel *)[v viewWithTag:99];
-    if (lb) lb.text = [NSString stringWithFormat:@"%ld", (long)[WICounts[bid] integerValue]];
+    NSInteger c = [WICounts[bid] integerValue];
+    NSString *t = [NSString stringWithFormat:@"%ld", (long)c];
+    UIView *v = WIPillViews[bid];              // minimal 占位（不上屏，保持一致性）
+    if (v) {
+        UILabel *lb = (UILabel *)[v viewWithTag:99];
+        if (lb && ![lb.text isEqualToString:t]) lb.text = t;
+    }
+    UIView *lead = WILeadViews[bid];
+    UIView *sup = lead.superview;
+    if (!sup) return;
+    UILabel *tlb = nil;
+    for (UIView *sub in sup.subviews) {        // 只认直接子视图（防 minimal 内同名 label 撞车）
+        if (sub.tag == 99 && [sub isKindOfClass:[UILabel class]]) { tlb = (UILabel *)sub; break; }
+    }
+    if (!tlb) return;
+    if (![tlb.text isEqualToString:t]) tlb.text = t;
+    // 同步 getter 的计数缓存键：getter 下次被框架调时 cached==count 直接返回，不重设文本/宽，
+    // 避免两条刷新路径互相打架（不设则 getter 重建路径会重刷一遍，浪费但无害；设了最省）
+    objc_setAssociatedObject(tlb, &kWITrailCountKey, @(c), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 // v1.2.41 主/副岛判定（v1.2.39 日志实锤纠错）：
@@ -1338,8 +1340,9 @@ static BOOL WIOutsetsProbeDone = NO;
 // v1.2.121 曾试"只收 trailing 13.7"，**实锤失败并已回退**：xin 胶囊只窄 4pt、qy 一点没窄
 //（框架对 outsets 修改部分采纳，完全不可预测），且 xin/qy 两种胶囊宽下 label 右缘距胶囊
 // 右缘都恒 13.7 ⇒ 13.7 是框架给 trailing label 的固定右 inset，与胶囊宽无关，outsets 碰不到它。
-// ⇒ 数字右移改走 WITrailCountLabel.setFrame: 拦截（药丸态把框架设的 frame 右缘推到 sup 右缘，
-//   sup 与 caps 同 frame ⇒ 即贴胶囊右缘）。本 hook 从此回到纯只读记录。
+// v1.2.122 又试 setFrame: 拦截（我们赋值路径能拦，但框架摆放路径不走 UIView setFrame:），
+// 且该子类还引发大窗数字回归 ⇒ v1.2.123 老板定档：右边保持系统默认，全部放弃。
+// 本 hook 从此纯只读记录（mission 完成后的低成本观测，trim 恒 0）。
 static const CGFloat WI_OUTSETS_TRIM = 0.0;
 
 static NSDirectionalEdgeInsets WIProbeOutsets(id self, SEL _cmd, long long mode,
@@ -1563,7 +1566,7 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
     if (v == (UIView *)trail) {            // 计数段：数字实际渲染宽（隐藏/无文本 = 0）
         if (trail.hidden || ![trail.text length]) return CGSizeMake(0.0, hh);
         // v1.2.121：回到纯数字宽——120 实测段宽协商对胶囊总宽零影响（189 纹丝不动），
-        // 数字右移已改走 outsets 收紧（WI_OUTSETS_TRAIL_TRIM），这里不再叠加，免双轨制冲突
+        // 右边缝隙老板 123 定档放弃（保持系统默认），这里只表达内容尺寸
         return CGSizeMake(WITrailWidthForText(trail.text), hh);
     }
     return orig;
@@ -1654,8 +1657,8 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
     // sizeThatFits 协商同源；大窗态(3)的落点/宽度由转场回调与 _updateLabel: 专门摆位
     //（贴时间行右缘），本 getter 不接管几何，免与它们互相覆盖。
     if (liveMode == 2) {
-        // v1.2.121：label 宽 = 数字内容宽（120 的 +6 实锤被框架每帧重设掉，无效）
-        // 数字右移由 WI_OUTSETS_TRAIL_TRIM 收紧 trailing 槽实现，这里只管内容宽
+        // v1.2.121：label 宽 = 数字内容宽（120 的 +6 实锤被框架每帧重设掉，无效；
+        // 123 右边缝隙整体放弃，这里只保证内容宽准确）
         CGFloat tw = WITrailWidthForText(t);
         CGRect f = lb.frame;
         if (fabs(f.size.width - tw) > 0.5) { f.size.width = tw; lb.frame = f; }
@@ -1687,7 +1690,7 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
     } else {
         UIFont *pf = WIPillFont();
         if (tlb.font != pf) tlb.font = pf;
-        tlb.textAlignment = NSTextAlignmentRight;   // 药丸态右对齐（无害冗余，数字右移靠 outsets 收紧）
+        tlb.textAlignment = NSTextAlignmentLeft;   // v1.2.123：药丸态对齐回系统默认（右移已放弃）
         tlb.textColor = [UIColor whiteColor];
         tlb.alpha = 1.0;   // 药丸态恢复原生纯白
     }
