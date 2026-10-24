@@ -120,6 +120,28 @@ static void WILog(NSString *fmt, ...) {
 
 static id WITrySel(id obj, NSString *selName);   // 前声明：定义在下方，部分助手函数提前复用
 
+// 常开诊断日志（不受 WIPrefLogging 开关限制）——独立文件 NotifIslandPersist.diag.log。
+// 不复用 WILog 的常驻句柄：两处争同一文件时 NSFileHandle 会返回 nil 导致诊断静默丢弃（1.2.100 实测 0 行）；
+// fopen("a") 是 O_APPEND，内核保证原子追加，且 rm 后下次自动重建。
+static void WIDiagLog(NSString *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSString *line = [NSString stringWithFormat:@"[%@] [DIAG] %@\n", [NSDate date], msg];
+    @try {
+        NSString *path = @"/var/mobile/Library/Logs/NotifIslandPersist.diag.log";
+        NSString *dir = [path stringByDeletingLastPathComponent];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        const char *cpath = [path fileSystemRepresentation];
+        FILE *f = fopen(cpath, "a");
+        if (f) {
+            const char *cstr = [line UTF8String];
+            fwrite(cstr, 1, strlen(cstr), f);
+            fclose(f);
+        }
+    } @catch (id e) {}
+}
+
 // v1.2.105：NCNotificationRequest / NCNotificationAction 编译期最小声明。
 // 系统头里没有这两个私有类（dump 实锤真名），这里只声明用到的三个方法——
 // 直连调用，不再用 NSInvocation/KVC/performSelector 绕路。
