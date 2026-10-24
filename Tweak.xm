@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.98
+// NotificationIslandPersist v1.2.97
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -55,7 +55,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.98"
+#define WI_VERSION @"1.2.97"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -1749,25 +1749,15 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 %hook BBServer
 
 - (id)_addBulletin:(id)bulletin {
-    // v1.2.98（iOS17 兼容止血）：与其它业务入口一致，非 iOS16 直接放行原始实现，
-    // 绝不读取 bulletin 任何字段。根因——iOS17 上 BBServer 通知内部重构，
-    // _addBulletin: 接收的是来自 NSXPC 解码的临时 bulletin（崩溃线程可见
-    // BBBulletin initWithCoder:），其 content 子对象生命周期极短；原始实现不保证
-    // %orig 返回后子对象仍有效，读取即 objc_retain 一个已回收的坏 isa（0x0e00000020）
-    // → SIGBUS（见 iOS17 崩溃日志 Thread12）。旧版漏了 WIGateOpen 守卫，iOS17 下
-    // 无条件读取 bulletin，必然崩溃。
-    if (!WIGateOpen) return %orig;
-
-    // ⭐ 快照必须早于 %orig：即便将来放开 iOS17 闸门，原始实现也不保证 %orig 后
-    // bulletin 子对象有效；%orig 前 bulletin 由调用方持有，读取安全（iOS16 行为一致）。
-    NSString *bid = nil, *msgText = nil, *senderText = nil;
-    id r = nil;
+    id r = %orig;
     @try {
-        bid = WIStrSel(bulletin, @"sectionID");
+        NSString *bid = WIStrSel(bulletin, @"sectionID");
         // v1.2.49：消息内容捕获——BBContent {title, subtitle, message}（dump 实锤），
         // 微信 title=发送人、message=正文；大窗信息卡下行显示用。
         // ⭐ v1.2.91：v1.2.28 的 primaryAttachment 头像捕获整段删除——老板实机确认该路从未
         // 取到图，但每条通知都要多走 primaryAttachment KVC + 主线程登记，属纯空消 CPU。
+        NSString *msgText = nil;
+        NSString *senderText = nil;   // v1.2.56：发送人（BBContent.title，微信=发送人昵称）
         @try {
             id content = [bulletin valueForKey:@"content"];
             if (content) {
@@ -1781,7 +1771,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         // v1.2.24：_addBulletin 回调在后台线程——药丸全部状态字典收口主线程
         // （v1.2.19 跨线程裸读实锤会安全模式，同类隐患在此根除）。这里只入队不等待，
         // 主线程做的都是字典操作+入队，毫秒级，不卡 SB。
-        r = %orig;
         dispatch_async(dispatch_get_main_queue(), ^{
             // v1.2.48：与 NOTIF arrived/skipped 完全重复的 BULLETIN arrived 行打点删除
             //（白名单外的 bulletin（shortcuts 等）此前每条都白打一行，日志刷屏）
