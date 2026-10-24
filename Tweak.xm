@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.118
+// NotificationIslandPersist v1.2.119
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.118"
+#define WI_VERSION @"1.2.119"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -615,6 +615,21 @@ static char kWITrailCountKey; // v1.2.91：trailing label -> 已渲染的计数�
 // 收窄到 26 = 图标 24 + 左右各 1pt。要整体更窄/更松，只动这一个数。
 static const CGFloat WI_LEAD_PILL_W = 26.0;
 static const CGFloat WI_LEAD_ICON_W = 24.0;   // 段内图标边长（保持不缩）
+
+// ---------- v1.2.119：把内容往胶囊边缘"外溢"，吃掉框架那两条缝 ----------
+// 实测（v1.2.117 探针，window 坐标）：框架把 leading 容器放在距胶囊左缘 8pt、数字右缘距胶囊右缘 13.7pt，
+// 而且**改 outsets 只缩中间空档，这两条缝一点不变**（v1.2.118 实测 8 / 13.7 纹丝不动）。
+// 整条视图链 clipsToBounds 全为 0（内容视图到元素视图都不裁）⇒ 我们自己的子视图往外溢不会被切。
+// 做法：leading 容器不裁剪 + 图标左移，数字 label 右移。只动我们自己的视图，不碰框架布局。
+static const CGFloat WI_ICON_SHIFT_LEFT   = 7.0;   // 图标左移 7pt：胶囊左缝 9pt(8+1) → 约 2pt
+static const CGFloat WI_COUNT_SHIFT_RIGHT = 6.0;   // 数字右移 6pt：胶囊右缝 13.7pt → 约 7.7pt
+
+// 药丸态图标在 leading 容器内的位置（唯一来源，创建/复位统一走这里）
+static CGRect WIPillIconFrame(void) {
+    return CGRectMake((WI_LEAD_PILL_W - WI_LEAD_ICON_W) / 2.0 - WI_ICON_SHIFT_LEFT, 4,
+                      WI_LEAD_ICON_W, WI_LEAD_ICON_W);
+}
+
 // v1.2.51：bid -> leading 容器（与 WIPillViews 同构的登记表）——mode 切换时 setLayoutMode
 // hook 事件驱动刷内容/复位 frame 用（v1.2.50 的 getter 惰性重建实锤失同步：框架收起时
 // 不再调 getter，容器 frame 残留大窗全宽 → 药丸图标跑到最左边看不见，老板实锤）
@@ -627,7 +642,7 @@ static NSMutableDictionary<NSString *, UIView *> *WILeadViews = nil;
 // 大窗布局（老板定版）：左上图标 + 右上计数(trailing 承担) + 下方整排消息；时间显示砍掉
 //（老板 23:52 定档：展开时有时无不再排查，直接下线）
 static void WIInstallLeadingContent(UIView *container, NSString *bid) {
-    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((WI_LEAD_PILL_W - WI_LEAD_ICON_W) / 2.0, 4, WI_LEAD_ICON_W, WI_LEAD_ICON_W)];
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:WIPillIconFrame()];   // v1.2.119：含左移量
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.clipsToBounds = YES; // v1.2.39：圆角默认行为撤掉（老板实测定档方角），开关已下线
@@ -730,7 +745,7 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
         // 图标停在大窗位置塞进 32x32 容器右缘 42 超界被裁半（老板截图实锤"图标只有一半"，
         // 同 v1.2.59"小岛展开半个图标"）。复位放进本函数=回药丸态的唯一权威路径，幂等
         UIImageView *iv = (UIImageView *)[v viewWithTag:101];
-        if (iv) iv.frame = CGRectMake((WI_LEAD_PILL_W - WI_LEAD_ICON_W) / 2.0, 4, WI_LEAD_ICON_W, WI_LEAD_ICON_W);
+        if (iv) iv.frame = WIPillIconFrame();   // v1.2.119：复位也走同一来源（含左移量）
         UIView *dot = [v viewWithTag:102];
         if (dot) dot.frame = CGRectMake((WI_LEAD_PILL_W - 10.0) / 2.0, 11, 10, 10);
         UILabel *timeLb = (UILabel *)[v viewWithTag:104];
@@ -748,6 +763,10 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
             UIFont *pillFont = WIPillFont();
             if (tlb.font != pillFont) tlb.font = pillFont;
             tlb.textAlignment = NSTextAlignmentLeft;
+            // v1.2.119：回药丸态补回右移（大窗转场会清掉）
+            if (fabs(tlb.transform.tx - WI_COUNT_SHIFT_RIGHT) > 0.1) {
+                tlb.transform = CGAffineTransformMakeTranslation(WI_COUNT_SHIFT_RIGHT, 0);
+            }
         }
     }];
 }
@@ -1282,33 +1301,21 @@ typedef NSDirectionalEdgeInsets (*WIOutsetsProbeFn)(id, SEL, long long, NSDirect
 static WIOutsetsProbeFn WIOrigOutsetsProbe = NULL;
 static BOOL WIOutsetsProbeDone = NO;
 
-// v1.2.118 实验值：leading / trailing 各往 0 收 20pt（预期胶囊宽 189 → ~149）
-// 依据 v1.2.117 实测公式：胶囊宽 = 基准宽 + |leading| + |trailing|（131.33+34+23.67=189 完全吻合）。
-// ⛔ 铁律（1.2.109 血案）：绝不 clamp 到 maximum —— maximum.leading = -141，orig -34 减 3 得 -37，
-//    `-37 > -141` 成立 → 会被夹成 -141（外扩 141pt）→ 元素被撑爆、内容全跑没。
-static const CGFloat WI_OUTSETS_TRIM = 20.0;
+// v1.2.119：**不再改 outsets**。v1.2.118 实测（各 +20 → 胶囊 189→160/185→150）证明：
+// outsets 只缩"中间空档"，左右两条缝（8pt / 13.7pt）一个点都没动，而且内容会被推出可视区。
+// ⇒ 这条路已废弃，本 hook 从此只做只读记录（改缝隙走 WIPillIconFrame / WI_COUNT_SHIFT_RIGHT 的外溢方案）。
+static const CGFloat WI_OUTSETS_TRIM = 0.0;
 
 static NSDirectionalEdgeInsets WIProbeOutsets(id self, SEL _cmd, long long mode,
                                               NSDirectionalEdgeInsets sug, NSDirectionalEdgeInsets mx) {
     NSDirectionalEdgeInsets r = WIOrigOutsetsProbe(self, _cmd, mode, sug, mx);
     static BOOL seen[8] = {NO};
-    NSDirectionalEdgeInsets out = r;
-    if (mode == 2) {                       // 只动药丸态；模式 0/1/3 原样（1 是副岛/minimal，先不碰）
-        CGFloat l = r.leading  + WI_OUTSETS_TRIM;
-        CGFloat t = r.trailing + WI_OUTSETS_TRIM;
-        if (l > 0.0) l = 0.0;              // 只往 0 收，不越过 0（正数=内缩，可能挤内容，未经实测不试）
-        if (t > 0.0) t = 0.0;
-        out.leading  = l;
-        out.trailing = t;
-    }
     if (mode >= 0 && mode < 8 && !seen[mode]) {
         seen[mode] = YES;
-        WILog(@"PROBE-OUTSETS mode=%lld ret(t=%.2f l=%.2f b=%.2f r=%.2f) -> out(l=%.2f r=%.2f) sug(l=%.2f r=%.2f) max(l=%.2f r=%.2f) trim=%.1f",
-              mode, r.top, r.leading, r.bottom, r.trailing,
-              out.leading, out.trailing,
-              sug.leading, sug.trailing, mx.leading, mx.trailing, WI_OUTSETS_TRIM);
+        WILog(@"PROBE-OUTSETS mode=%lld ret(l=%.2f r=%.2f) sug(l=%.2f r=%.2f) max(l=%.2f r=%.2f) trim=%.1f",
+              mode, r.leading, r.trailing, sug.leading, sug.trailing, mx.leading, mx.trailing, WI_OUTSETS_TRIM);
     }
-    return out;
+    return r;   // v1.2.119：原样返回，绝不修改
 }
 
 static void WISetupOutsetsProbe(void) {
@@ -1452,7 +1459,7 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
                         UIImageView *iv = (UIImageView *)[lead viewWithTag:101];
                         UIView *dot = [lead viewWithTag:102];
                         [UIView performWithoutAnimation:^{   // v1.2.58 预钉定版：无动画直写
-                            if (iv) iv.frame = CGRectMake((WI_LEAD_PILL_W - WI_LEAD_ICON_W) / 2.0, 4, WI_LEAD_ICON_W, WI_LEAD_ICON_W);
+                            if (iv) iv.frame = WIPillIconFrame();   // v1.2.119：复位也走同一来源（含左移量）
                             if (dot) dot.frame = CGRectMake((WI_LEAD_PILL_W - 10.0) / 2.0, 11, 10, 10);
                             UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
                             if (timeLb) timeLb.hidden = YES;
@@ -1554,7 +1561,8 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
     if (!v) {
         v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, WI_LEAD_PILL_W, 32)];   // v1.2.90：药丸态 leading 段宽
         v.backgroundColor = [UIColor clearColor];
-        v.clipsToBounds = YES;
+        // v1.2.119：必须不裁剪——图标要向左溢出容器 7pt 才能贴到胶囊左缘（整条视图链 clips=0，实测不裁）
+        v.clipsToBounds = NO;
         objc_setAssociatedObject(self, &kWILeadingKey, v, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         WIInstallLeadingContent(v, bid);
     }
@@ -1611,6 +1619,13 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
         CGFloat tw = WITrailWidthForText(t);
         CGRect f = lb.frame;
         if (fabs(f.size.width - tw) > 0.5) { f.size.width = tw; lb.frame = f; }
+        // v1.2.119：药丸态数字右移，吃掉框架 13.7pt 右缝。用 transform 不用 frame：
+        // 框架每次布局都会重设 frame，但不会清 transform ⇒ 偏移能稳定生效（本 getter 每帧调，做幂等判）
+        if (fabs(lb.transform.tx - WI_COUNT_SHIFT_RIGHT) > 0.1) {
+            lb.transform = CGAffineTransformMakeTranslation(WI_COUNT_SHIFT_RIGHT, 0);
+        }
+    } else if (liveMode == 3 && fabs(lb.transform.tx) > 0.1) {
+        lb.transform = CGAffineTransformIdentity;   // 大窗计数落点由转场回调单独摆，不能带药丸偏移
     }
     objc_setAssociatedObject(lb, &kWITrailCountKey, @(count), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return lb;
@@ -1752,6 +1767,7 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
                 tf.origin.y = sf.origin.y + (sf.size.height - tf.size.height) / 2.0;   // 跟发送人行走
                 tf.origin.x = (timeLb ? CGRectGetMaxX(timeLb.frame) : s.width - 22) - tf.size.width;  // 右缘跟时间对齐（时间已左移10）
                 tlb.frame = tf;
+                if (fabs(tlb.transform.tx) > 0.1) tlb.transform = CGAffineTransformIdentity;   // v1.2.119：大窗不带药丸右移
             }
         } else if (WILiveMode(self) == 3) {
             // v1.2.73 副岛假展开定版（老板拍板"位置摆成展开状态那种：左边图标 右上角计数"）。
@@ -1770,6 +1786,7 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
                     tf.origin.y = 8.0;
                     tf.size = CGSizeMake(20.0, 32.0);
                     tlb.frame = tf;
+                    if (fabs(tlb.transform.tx) > 0.1) tlb.transform = CGAffineTransformIdentity;   // v1.2.119：假展开同样清偏移
                 }
             }];
         } else {
