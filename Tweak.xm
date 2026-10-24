@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.124
+// NotificationIslandPersist v1.2.125
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -57,7 +57,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.124"
+#define WI_VERSION @"1.2.125"
 
 // ---------- v1.2.124 全量优化总览（老板指令：探针全删 / 日志受门控 / 热路径精确命中 / 鲁棒性） ----------
 // ① 探针整体删除：v1.2.116~123 缝隙探针（PROBE-OUTSETS / PROBE-GEOM2 / WIProbeGeomNow /
@@ -2088,15 +2088,27 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         // （v1.2.19 跨线程裸读实锤会安全模式，同类隐患在此根除）。这里只入队不等待，
         // 主线程做的都是字典操作+入队，毫秒级，不卡 SB。
         dispatch_async(dispatch_get_main_queue(), ^{
+            // v1.2.125：白名单+总开关预判定前移到写状态之前。旧版无脑写 WILastMsg 三兄弟，
+            // 而读方只有白名单 App 的 leading 视图（非白名单 bid 永远没有我们的元素）；
+            // 非白名单 bid 又永不走 WICleanupPillState（没药丸可清）⇒ 条目只进不出
+            // = 无界增长，且每条非白名单通知（shortcuts/系统/其他 App）白做 3 次字典写
+            // + 1 次锁。现在预判定不过的直接进 WINotificationArrived（skip 日志打点
+            // 照旧打在它里面，外部可观测行为零变化）。
+            BOOL wiPersist = WIPrefEnabled;
+            if (wiPersist) {
+                WIStateLock(); wiPersist = [WIPersistentBIDs containsObject:bid]; WIStateUnlock();   // v1.2.125：预判定
+            }
+            if (wiPersist) {
+                // v1.2.49：大窗信息卡内容源登记（每条覆盖，主线程写）
+                // v1.2.124：三个容器写一次取锁（本块在主线程，与布局线程的读方互斥）
+                WIStateLock();
+                if ([msgText length]) WILastMsg[bid] = msgText;
+                if ([senderText length]) WILastSender[bid] = senderText;   // v1.2.56 发送人
+                WILastMsgTime[bid] = [NSDate date];
+                WIStateUnlock();
+            }
             // v1.2.48：与 NOTIF arrived/skipped 完全重复的 BULLETIN arrived 行打点删除
-            //（白名单外的 bulletin（shortcuts 等）此前每条都白打一行，日志刷屏）
-            // v1.2.49：大窗信息卡内容源登记（每条覆盖，主线程写）
-            // v1.2.124：三个容器写一次取锁（本块在主线程，与布局线程的读方互斥）
-            WIStateLock();
-            if ([msgText length]) WILastMsg[bid] = msgText;
-            if ([senderText length]) WILastSender[bid] = senderText;   // v1.2.56 发送人
-            WILastMsgTime[bid] = [NSDate date];
-            WIStateUnlock();
+            //（白名单外的 bulletin 此前每条都白打一行，日志刷屏）
             WILog(@"BULLETIN msg len=%ld bid=%@ first=%@",
                                      (long)[msgText length], bid,
                                      [msgText length] ? [msgText substringToIndex:MIN((NSUInteger)20, [msgText length])] : @"-");
