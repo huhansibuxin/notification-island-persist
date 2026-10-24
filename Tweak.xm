@@ -117,6 +117,7 @@ static void WILog(NSString *fmt, ...) {
     });
 }
 
+static id WITrySel(id obj, NSString *selName);   // v1.2.100 前声明：定义在 220 行，WIOpenURL 提前复用
 // v1.2.100：常开诊断日志（不受 WIPrefLogging 开关限制）——抓通知 launchURL/context 键，验证方案 A 是否生效
 static void WIDiagLog(NSString *fmt, ...) {
     va_list ap; va_start(ap, fmt);
@@ -156,7 +157,7 @@ static void WIOpenURL(NSURL *url) {
             }
         } @catch (id e) { WIDiagLog(@"OPENURL-FAIL via=LSApplicationWorkspace url=%@ err=%@", [url absoluteString], e); }
     }
-    @try { [[UIApplication sharedApplication] openURL:url]; WIDiagLog(@"OPENURL-OK via=UIApplication url=%@", [url absoluteString]); }
+    @try { [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil]; WIDiagLog(@"OPENURL-OK via=UIApplication url=%@", [url absoluteString]); }
     @catch (id e) { WIDiagLog(@"OPENURL-FAIL via=UIApplication url=%@ err=%@", [url absoluteString], e); }
 }
 
