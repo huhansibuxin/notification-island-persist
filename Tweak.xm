@@ -55,7 +55,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.97"
+#define WI_VERSION @"1.2.100"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -115,6 +115,49 @@ static void WILog(NSString *fmt, ...) {
             [sFH writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
         } @catch (id e) {}   // 单条写失败不影响后续（句柄恒不置 nil，交由下一次 stat 自愈）
     });
+}
+
+// v1.2.100：常开诊断日志（不受 WIPrefLogging 开关限制）——抓通知 launchURL/context 键，验证方案 A 是否生效
+static void WIDiagLog(NSString *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSString *line = [NSString stringWithFormat:@"[%@] [DIAG] %@\n", [NSDate date], msg];
+    dispatch_async(WILogQueue(), ^{
+        @try {
+            NSString *path = @"/var/mobile/Library/Logs/NotifIslandPersist.log";
+            NSFileManager *fm = [NSFileManager defaultManager];
+            if (![fm fileExistsAtPath:path]) {
+                NSString *dir = [path stringByDeletingLastPathComponent];
+                if (![fm fileExistsAtPath:dir]) [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+                [fm createFileAtPath:path contents:nil attributes:nil];
+            }
+            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+            if (fh) { [fh seekToEndOfFile]; [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [fh closeFile]; }
+        } @catch (id e) {}
+    });
+}
+
+// v1.2.100：点按深链——优先用通知自带的 launchURL 打开（让微信/其它插件读到并跳对应私聊），
+// 为空/失败则回退原 bundleID 启动。SpringBoard 上下文用 LSApplicationWorkspace.openURL: 最稳。
+static void WIOpenURL(NSURL *url) {
+    if (!url || ![[url absoluteString] length]) return;
+    id ws = WITrySel(NSClassFromString(@"LSApplicationWorkspace"), @"defaultWorkspace");
+    SEL os = NSSelectorFromString(@"openURL:");
+    if (ws && [ws respondsToSelector:os]) {
+        @try {
+            NSMethodSignature *sg = [ws methodSignatureForSelector:os];
+            if (sg) {
+                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
+                [inv setTarget:ws]; [inv setSelector:os]; [inv setArgument:&url atIndex:2];
+                [inv invoke];
+                WIDiagLog(@"OPENURL-OK via=LSApplicationWorkspace url=%@", [url absoluteString]);
+                return;
+            }
+        } @catch (id e) { WIDiagLog(@"OPENURL-FAIL via=LSApplicationWorkspace url=%@ err=%@", [url absoluteString], e); }
+    }
+    @try { [[UIApplication sharedApplication] openURL:url]; WIDiagLog(@"OPENURL-OK via=UIApplication url=%@", [url absoluteString]); }
+    @catch (id e) { WIDiagLog(@"OPENURL-FAIL via=UIApplication url=%@ err=%@", [url absoluteString], e); }
 }
 
 // ---------- 全局状态（per-App） ----------
@@ -299,6 +342,7 @@ static NSMutableSet<NSString *> *WIFailedBIDs = nil; // v1.2.24：图标获取�
 static NSMutableDictionary<NSString *, NSString *> *WILastMsg = nil;      // bid -> 最后一条消息内容
 static NSMutableDictionary<NSString *, NSDate *> *WILastMsgTime = nil;   // bid -> 最后一条消息到达时间
 static NSMutableDictionary<NSString *, NSString *> *WILastSender = nil;  // v1.2.56 bid -> 发送人（BBContent.title）
+static NSMutableDictionary<NSString *, NSString *> *WILaunchURL = nil;   // v1.2.100 bid -> defaultAction.launchURL（点按深链跳私聊用）
 
 // 把某个 UIImageView 登记到 bid 的槽位（主线程调用）
 static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
@@ -1085,7 +1129,9 @@ static void WILandEnsureWindow(void) {
         NSString *b = WILandBid;
         if (!b) return;
         WIInvalidatePill(b);    // 竖屏同款顺序（v1.2.21 竞态铁律：先 invalidate 再 launch）
-        WILaunchApp(b);
+        NSString *lu = WILaunchURL[b];
+        if ([lu length]) { WIDiagLog(@"TAP-DEEPLINK(Land) bid=%@ url=%@", b, lu); WIOpenURL([NSURL URLWithString:lu]); }
+        else { WILaunchApp(b); }
         WILandHide();
     };
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((WI_LAND_SIZE - 24.0) / 2.0, (WI_LAND_SIZE - 24.0) / 2.0, 24, 24)];
@@ -1433,7 +1479,9 @@ static void WIUpdateLandscapeIsland(void) {
             // 反过来时 launch 在后台队列与 invalidate 同时动框架 assertion 体系，
             // v1.2.20 实机 12:53:04 点药丸后安全模式（launched via 未打出 = 崩在竞态窗口）
             WIInvalidatePill(bid);
-            WILaunchApp(bid);
+            NSString *lu = WILaunchURL[bid];
+            if ([lu length]) { WIDiagLog(@"TAP-DEEPLINK(Portrait) bid=%@ url=%@", bid, lu); WIOpenURL([NSURL URLWithString:lu]); }
+            else { WILaunchApp(bid); }
         });
         return YES;
     }
@@ -1758,6 +1806,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         // 取到图，但每条通知都要多走 primaryAttachment KVC + 主线程登记，属纯空消 CPU。
         NSString *msgText = nil;
         NSString *senderText = nil;   // v1.2.56：发送人（BBContent.title，微信=发送人昵称）
+        NSString *launchURLStr = nil; // v1.2.100：defaultAction.launchURL（点按深链用）
         @try {
             id content = [bulletin valueForKey:@"content"];
             if (content) {
@@ -1768,6 +1817,25 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
                 if (!msgText && senderText) msgText = senderText;  // 无正文时标题兜底（原逻辑）
             }
         } @catch (id e) {}
+        // v1.2.100：抓取 defaultAction.launchURL + context 键（点按深链跳私聊 + 诊断）
+        @try {
+            id defAct = [bulletin valueForKey:@"defaultAction"];
+            if (defAct) {
+                id lu = [defAct valueForKey:@"launchURL"];
+                if ([lu isKindOfClass:[NSURL class]]) launchURLStr = [lu absoluteString];
+                else if ([lu isKindOfClass:[NSString class]] && [lu length]) launchURLStr = lu;
+            }
+            if ([launchURLStr length]) WILaunchURL[bid] = launchURLStr;
+            // 诊断：打印 launchURL 与 context 键，判断 A 方案能否让微信/插件读到并跳私聊
+            NSMutableString *ctxKeys = [NSMutableString string];
+            id ctx = [bulletin valueForKey:@"context"];
+            if ([ctx isKindOfClass:[NSDictionary class]]) {
+                for (id k in (NSDictionary *)ctx) { [ctxKeys appendFormat:@"%@,", k]; }
+            }
+            WIDiagLog(@"BULLETIN-DIAG bid=%@ hasLaunchURL=%@ launchURL=%@ contextKeys=[%@]",
+                      bid, [launchURLStr length] ? @"YES" : @"NO",
+                      [launchURLStr length] ? launchURLStr : @"-", ctxKeys);
+        } @catch (id e) { WIDiagLog(@"BULLETIN-DIAG exception: %@", e); }
         // v1.2.24：_addBulletin 回调在后台线程——药丸全部状态字典收口主线程
         // （v1.2.19 跨线程裸读实锤会安全模式，同类隐患在此根除）。这里只入队不等待，
         // 主线程做的都是字典操作+入队，毫秒级，不卡 SB。
@@ -1952,6 +2020,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WILastSender = [NSMutableDictionary dictionary];  // v1.2.56 发送人
     WILeadViews = [NSMutableDictionary dictionary];   // v1.2.51 bid -> leading 容器登记（事件驱动同步用）
     WILastMsgTime = [NSMutableDictionary dictionary];
+    WILaunchURL  = [NSMutableDictionary dictionary];   // v1.2.100 点按深链 launchURL 登记表
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIGateOpen = YES;   // v1.2.91：全部状态就绪 → 开闸（非 iOS16 在上方已 return，闸门保持关闭）
