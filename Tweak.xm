@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.106
+// NotificationIslandPersist v1.2.107
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.106"
+#define WI_VERSION @"1.2.107"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -613,8 +613,14 @@ static char kWITrailCountKey; // v1.2.91：trailing label -> 已渲染的计数�
 // v1.2.89 日志 174 次实锤：药丸态框架【只问 LEAD / TRAIL，minimal 零次】→ 药丸宽度就是这两段之和；
 // 之前一直改 minimal 视图当然纹丝不动（"怎么改都不变窄"真凶）。原段宽 32（v1.2.51 复位值），
 // 收窄到 26 = 图标 24 + 左右各 1pt。要整体更窄/更松，只动这一个数。
-static const CGFloat WI_LEAD_PILL_W = 26.0;
-static const CGFloat WI_LEAD_ICON_W = 24.0;   // 段内图标边长（保持不缩）
+static const CGFloat WI_LEAD_PILL_W = 26.0;   // v1.2.107：回 26（图标 24 + 左右各 1pt）——图标大小不再动
+static const CGFloat WI_LEAD_ICON_W = 24.0;   // 段内图标边长（老板定档：图标绝对不能变小）
+// v1.2.107：药丸两端那截留白是框架按元素 edgeOutsets 画的，不在我们视图里、也不由段宽决定。
+// → 一律走 preferredEdgeOutsetsForLayoutMode:（正统入口，见下方 hook），段宽/图标/数字全不动。
+// 段宽侧的 trim 归零：扣段宽会被"胶囊水平居中"折半（减 6 只得到 3），且有切字风险，弃用。
+static const CGFloat WI_TRAIL_TRIM = 0.0;
+static const CGFloat WI_EDGE_TRIM_LEAD  = 3.0;   // 左侧留白收 3pt
+static const CGFloat WI_EDGE_TRIM_TRAIL = 6.0;   // 右侧留白收 6pt
 // v1.2.51：bid -> leading 容器（与 WIPillViews 同构的登记表）——mode 切换时 setLayoutMode
 // hook 事件驱动刷内容/复位 frame 用（v1.2.50 的 getter 惰性重建实锤失同步：框架收起时
 // 不再调 getter，容器 frame 残留大窗全宽 → 药丸图标跑到最左边看不见，老板实锤）
@@ -704,6 +710,7 @@ static CGFloat WITrailWidthForText(NSString *text) {
     static CGFloat sLastW = 0.0;
     if (sLast && [sLast isEqualToString:text]) return sLastW;
     CGFloat w = ceil([text sizeWithAttributes:@{NSFontAttributeName: WIPillFont()}].width);
+    w -= WI_TRAIL_TRIM;                       // v1.2.107：当前为 0（留白改由 edgeOutsets 收，见 WI_EDGE_TRIM_*）
     if (w < 8.0) w = 8.0;                     // 下限：单个数字/● 也要有可读宽度
     sLast = [text copy];
     sLastW = w;
@@ -1396,10 +1403,26 @@ static void WIUpdateLandscapeIsland(void) {
     return orig;
 }
 
-// v1.2.91：v1.2.89 的 preferredEdgeOutsetsForLayoutMode:suggestedOutsets:maximumOutsets:
-// 打点方法整体删除——它当时只为采集段边距数据（返回 %orig，纯记录不改）。药丸宽度已由
-// sizeThatFitsSize 协商解决，探针使命完成；删除后框架自动回落原生实现，行为与 %orig 一致
-//（v1.2.89 日志实锤 OUTSETS 无异常，未发现需要介入的边距来源）。
+// v1.2.107：药丸两端留白的正确入口。
+// v1.2.91 曾把 v1.2.89 的打点版整段删掉（当时只为采集数据、返回 %orig）——现在重新启用，但这次真改值。
+// 语义：元素声明「内容离胶囊边缘多远」，框架按 leading/trailing 收紧胶囊。只动药丸态(mode 2)，
+// 大窗(3)/副岛等一律原样；非我们注册的元素也原样（WIBidOf 判空）。
+// 相比扣段宽：不受"胶囊水平居中"折半影响，也不会切数字、不动图标。调参只改 WI_EDGE_TRIM_*。
+- (NSDirectionalEdgeInsets)preferredEdgeOutsetsForLayoutMode:(long long)mode suggestedOutsets:(NSDirectionalEdgeInsets)suggested maximumOutsets:(NSDirectionalEdgeInsets)maximum {
+    NSDirectionalEdgeInsets ins = %orig;
+    if (mode != 2) return ins;
+    if (!WIBidOf(self)) return ins;
+    CGFloat lead  = ins.leading  - WI_EDGE_TRIM_LEAD;
+    CGFloat trail = ins.trailing - WI_EDGE_TRIM_TRAIL;
+    if (lead  < 0.0) lead  = 0.0;
+    if (trail < 0.0) trail = 0.0;
+    if (lead  > maximum.leading)  lead  = maximum.leading;   // 框架上限不可越
+    if (trail > maximum.trailing) trail = maximum.trailing;
+    ins.leading  = lead;
+    ins.trailing = trail;
+    (void)suggested;
+    return ins;
+}
 
 // 药丸（最小态）视图：图标 + 计数（直接返回自己的紧凑视图，v1.1.0 实测药丸由 leading+trailing 拼成）
 // 注意：本 getter 每帧布局都会被调（日志实测每秒几十次），里面严禁做日志/IO/系统调用
