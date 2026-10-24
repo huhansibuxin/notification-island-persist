@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.121
+// NotificationIslandPersist v1.2.122
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.121"
+#define WI_VERSION @"1.2.122"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -609,6 +609,7 @@ static void WIFetchIconAsync(NSString *bid) {
 static char kWILeadingKey;  // 元素 -> leading 容器（v1.2.50 单实例复用）
 static char kWITrailingKey; // 元素 -> trailing（计数）视图（v1.2.50 单实例复用，hidden+零宽表达无计数）
 static char kWITrailCountKey; // v1.2.91：trailing label -> 已渲染的计数值（布局热路径去重缓存）
+static char kWILastBidKey;    // v1.2.122：trailing label -> bid（WITrailCountLabel.setFrame: 右缘贴边要读 mode）
 // v1.2.90：药丸态 leading 段宽 —— 框架经 sizeThatFitsSize:forProvidedView:inLayoutMode: 协商。
 // v1.2.89 日志 174 次实锤：药丸态框架【只问 LEAD / TRAIL，minimal 零次】→ 药丸宽度就是这两段之和；
 // 之前一直改 minimal 视图当然纹丝不动（"怎么改都不变窄"真凶）。原段宽 32（v1.2.51 复位值），
@@ -616,19 +617,18 @@ static char kWITrailCountKey; // v1.2.91：trailing label -> 已渲染的计数�
 static const CGFloat WI_LEAD_PILL_W = 26.0;
 static const CGFloat WI_LEAD_ICON_W = 24.0;   // 段内图标边长（保持不缩）
 
-// ---------- 药丸两侧缝隙：机理与做法（v1.2.117~121 四轮探针实测定论） ----------
+// ---------- 药丸两侧缝隙：机理与做法（v1.2.117~122 六轮探针实测定论） ----------
 // 实测（window 坐标）：框架把 leading 容器放在距胶囊左缘 8pt、数字右缘距胶囊右缘 13.7pt。
 // 整条视图链 clipsToBounds 全为 0（内容视图到元素视图都不裁）⇒ 我们自己的子视图往外溢不会被切。
-// ⭐ 两侧缝隙的真正来源（v1.2.120 日志拆定，121 据此实施）：
-//   · 胶囊宽 = 基准 + |leading 外扩| + |trailing 外扩|（**outsets 定死**，sizeThatFits 协商
-//     对总宽零影响——120 改段宽/label 宽实测 189 纹丝不动，别再走段宽路线）
-//   · 120 实测：label 右缘距胶囊右缘恒 13.7（119/120 两版独立吻合）⇒ 收紧量取 13.7
-//     （PROBE-OUTSETS mode=2 实测 outsets r=-26.67；label 右缘模型装后由 rightGapToCaps 判）
-//   · 框架只重设**容器** frame，不动容器内子视图 ⇒ 图标在 leading 容器内偏移稳定生效。
-// 做法：图标走 WIPillIconFrame（容器内偏移）；数字走 WI_OUTSETS_TRAIL_TRIM（槽宽收紧）。
+// ⭐ 右边 13.7 的真相（121/122 实锤）：框架给 trailing label 的**固定右 inset 13.7**，
+//   与胶囊宽无关（121 改 outsets 后 xin 185 / qy 189 两种宽下 rightGap 都恒 13.7）⇒
+//   transform（119）/段宽+6（120）/outsets 收紧（121，xin 只窄 4/qy 没动，不可预测）全废。
+// ⭐ 解法（122）：WITrailCountLabel 子类重写 setFrame:，药丸态把框架设的 frame 右缘当场
+//   推到 sup 右缘（sup 与 caps 同 frame ⇒ 即贴胶囊右缘）——框架只"设"frame、不校验行为逻辑。
+// ⭐ 左边：框架只重设**容器** frame，不动容器内子视图 ⇒ 图标在 leading 容器内偏移稳定生效。
 static const CGFloat WI_ICON_SHIFT_LEFT   = 3.0;   // v1.2.121：老板实机 120"左边缝隙窄了点"⇒ 图标右移 1pt 调宽（119 用 7pt 太贴）
-// v1.2.121：WI_COUNT_SHIFT_RIGHT 已删——120 实锤段宽协商无效（胶囊宽 189 纹丝不动），
-// 数字右移改走 WI_OUTSETS_TRAIL_TRIM 收紧 trailing 槽（见 outsets 探针处注释）
+// v1.2.121：WI_COUNT_SHIFT_RIGHT 已删——120 实锤段宽协商无效（胶囊宽 189 纹丝不动）；
+// 数字右移最终走 WITrailCountLabel.setFrame: 拦截（122，见下方子类注释）
 
 // 药丸态图标在 leading 容器内的位置（唯一来源，创建/复位统一走这里）
 static CGRect WIPillIconFrame(void) {
@@ -773,6 +773,37 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
     }];
 }
 
+// v1.2.122：trailing 计数 label 子类——药丸态把框架设的 frame 右缘当场推到 sup 右缘
+// 实锤机理（v1.2.117~121 五轮探针 + 119/120/121 三次翻车对照）：
+//   · 框架每帧把 label 右缘放在 sup 右缘 −13.7（固定 inset，与胶囊宽无关——121 改 outsets
+//     后 xin 胶囊 185/qy 189 两种宽度下 rightGap 都恒 13.7）⇒ transform（119）/段宽+6（120）/
+//     outsets 收紧 13.7（121，xin 只窄 4/qy 没动，被框架部分采纳完全不可预测）三条路全废
+//   · 但 sup 与 caps 完全同 frame（117/120/121 日志实锤）⇒ 推至 sup 右缘 = 贴胶囊右缘
+//   · 框架只"设"frame、不校验我们重写的行为 ⇒ setFrame: 拦截每帧抢回右缘（与图标在
+//     leading 容器内偏移稳定生效同一原理：框架不动它不认识的行为逻辑）
+// ⚠️ 只修药丸态(2)：大窗(3)label 贴时间行右缘，由 _updateLabel:/转场回调专门摆位，不接管
+@interface WITrailCountLabel : UILabel
+@end
+
+@implementation WITrailCountLabel
+- (void)setFrame:(CGRect)f {
+    [super setFrame:f];
+    NSString *bid = objc_getAssociatedObject(self, &kWILastBidKey);
+    if (!bid) return;
+    if ([WILastMode[bid] integerValue] != 2) return;   // 只修药丸态
+    UIView *sup = self.superview;
+    if (!sup) return;
+    CGFloat supW = sup.bounds.size.width;
+    if (supW <= 1.0) return;                            // 未上屏/零宽容器不碰
+    CGFloat targetX = supW - f.size.width;              // 右缘贴 sup 右缘（= 胶囊右缘）
+    if (fabs(f.origin.x - targetX) > 0.1) {
+        CGRect nf = f;
+        nf.origin.x = targetX;
+        [super setFrame:nf];                            // 直调 super，防重入
+    }
+}
+@end
+
 // trailing：未读计数（v1.2.91 老板定版 B：宽 = 数字实际渲染宽，一位数比原固定 20 更窄）
 static UIView *WIBuildCountView(NSString *bid) {
     NSInteger count = [WICounts[bid] integerValue];
@@ -780,12 +811,13 @@ static UIView *WIBuildCountView(NSString *bid) {
     NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
     CGFloat w = WITrailWidthForText(text);
 
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, w, WI_PILL_H)];
+    WITrailCountLabel *lb = [[WITrailCountLabel alloc] initWithFrame:CGRectMake(0, 0, w, WI_PILL_H)];
+    objc_setAssociatedObject(lb, &kWILastBidKey, bid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);  // v1.2.122：setFrame: 拦截要读 bid
     lb.textColor = [UIColor whiteColor];
     lb.font = WIPillFont();
     lb.text = text;
     lb.tag = 99;
-    lb.textAlignment = NSTextAlignmentRight;   // 右对齐（数字右移由 WI_OUTSETS_TRAIL_TRIM 实现，此为无害冗余）
+    lb.textAlignment = NSTextAlignmentRight;   // 右对齐（label 宽=内容宽时无视觉效果，无害冗余）
     return lb;
 }
 
@@ -1303,19 +1335,12 @@ typedef NSDirectionalEdgeInsets (*WIOutsetsProbeFn)(id, SEL, long long, NSDirect
 static WIOutsetsProbeFn WIOrigOutsetsProbe = NULL;
 static BOOL WIOutsetsProbeDone = NO;
 
-// v1.2.121：**重新启用 outsets 路线，但只收 trailing、收紧量=实测空白**。
-// v1.2.120 实机日志拆解出的真因（117/119/120 三次探针对照）：
-//   · PROBE-OUTSETS mode=2 实测 ret(l=-34.00 r=-26.67)，胶囊宽 189 = base + 34 + 26.67
-//     （outsets 定死，sizeThatFits 协商对总宽零影响——120 改段宽/label 宽实测 189 纹丝不动）
-//   · 120 实测：label 右缘距胶囊右缘恒 13.7（119/120 两版独立吻合，框架固定规则），
-//     label 宽 = 数字内容宽 10 ⇒ 收紧量取 13.7 正好抵消
-//   · 118 那次"只缩中间空档"是误判：当时 leading/trailing 同时 +20，内容被推出可视区，
-//     没算 label 位置。实际 outsets 精确控制胶囊宽（107 实证 189→160），只是 +20 太猛。
-// ⇒ 只把 trailing 外扩收紧 13.7（−26.67 → −12.97）：胶囊宽 189 → 175.33。
-//   label 右缘按"贴 trailing 槽右缘"则空白归零；按"框架固定边距"则空白不变但胶囊已窄 13.7
-//   （两种模型装后从 PROBE-GEOM2 的 rightGapToCaps 一眼可判，下一轮按实测精确收敛）。
-// ⚠️ 铁律（v1.2.109 实锤）：**绝不 clamp 到 maximum**——109 就是被 mx.leading=-141 夹爆的。
-static const CGFloat WI_OUTSETS_TRAIL_TRIM = 13.7;
+// v1.2.121 曾试"只收 trailing 13.7"，**实锤失败并已回退**：xin 胶囊只窄 4pt、qy 一点没窄
+//（框架对 outsets 修改部分采纳，完全不可预测），且 xin/qy 两种胶囊宽下 label 右缘距胶囊
+// 右缘都恒 13.7 ⇒ 13.7 是框架给 trailing label 的固定右 inset，与胶囊宽无关，outsets 碰不到它。
+// ⇒ 数字右移改走 WITrailCountLabel.setFrame: 拦截（药丸态把框架设的 frame 右缘推到 sup 右缘，
+//   sup 与 caps 同 frame ⇒ 即贴胶囊右缘）。本 hook 从此回到纯只读记录。
+static const CGFloat WI_OUTSETS_TRIM = 0.0;
 
 static NSDirectionalEdgeInsets WIProbeOutsets(id self, SEL _cmd, long long mode,
                                               NSDirectionalEdgeInsets sug, NSDirectionalEdgeInsets mx) {
@@ -1324,14 +1349,9 @@ static NSDirectionalEdgeInsets WIProbeOutsets(id self, SEL _cmd, long long mode,
     if (mode >= 0 && mode < 8 && !seen[mode]) {
         seen[mode] = YES;
         WILog(@"PROBE-OUTSETS mode=%lld ret(l=%.2f r=%.2f) sug(l=%.2f r=%.2f) max(l=%.2f r=%.2f) trim=%.1f",
-              mode, r.leading, r.trailing, sug.leading, sug.trailing, mx.leading, mx.trailing, WI_OUTSETS_TRAIL_TRIM);
+              mode, r.leading, r.trailing, sug.leading, sug.trailing, mx.leading, mx.trailing, WI_OUTSETS_TRIM);
     }
-    // v1.2.121：药丸态(2) + 我们的元素 ⇒ trailing 外扩收紧 WI_OUTSETS_TRAIL_TRIM
-    // （机理见上方 WI_OUTSETS_TRAIL_TRIM 注释；leading 一律原样，绝不 clamp）
-    if (mode == 2 && WIBidOf(self)) {
-        r.trailing += WI_OUTSETS_TRAIL_TRIM;
-    }
-    return r;
+    return r;   // v1.2.122：outsets 路线已回退（121 实锤不可预测），本 hook 只读记录
 }
 
 static void WISetupOutsetsProbe(void) {
