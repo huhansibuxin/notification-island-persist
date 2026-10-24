@@ -50,6 +50,7 @@
 #include <unistd.h>
 #include <math.h>
 #include <os/lock.h>
+#include <pthread.h>   // v1.2.124：状态锁（PTHREAD_MUTEX_INITIALIZER / pthread_mutex_lock）——Logos 环境不自动带入，必须显式导入
 
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
 #pragma clang diagnostic ignored "-Wundeclared-selector"
