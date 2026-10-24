@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.108
+// NotificationIslandPersist v1.2.109
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.108"
+#define WI_VERSION @"1.2.109"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -615,11 +615,64 @@ static char kWITrailCountKey; // v1.2.91：trailing label -> 已渲染的计数�
 // 收窄到 26 = 图标 24 + 左右各 1pt。要整体更窄/更松，只动这一个数。
 static const CGFloat WI_LEAD_PILL_W = 26.0;   // v1.2.107：回 26（图标 24 + 左右各 1pt）——图标大小不再动
 static const CGFloat WI_LEAD_ICON_W = 24.0;   // 段内图标边长（老板定档：图标绝对不能变小）
-// v1.2.107：药丸两端那截留白是框架按元素 edgeOutsets 画的，不在我们视图里。
-// 曾试图用 preferredEdgeOutsetsForLayoutMode: 直接收（leading -3 / trailing -6），实机把药丸撑成
-// 整屏宽 → v1.2.108 整体回退（详见该处注释）。当前布局与 v1.2.106 一致。
-// 段宽侧的 trim 保留为 0：扣段宽会被"胶囊水平居中"折半（减 6 只得到 3），且有切字风险。
+// v1.2.107/109：药丸两端那截留白是框架按元素 edgeOutsets 画的，不在我们视图里。
+// 107 用 Logos %hook 改写过一次 → 实机药丸被撑成整屏（%orig 在 32 字节结构体 sret 返回路径上不可靠）。
+// 109 改为 method_setImplementation 手写 IMP（见下方 WIHookEdgeOutsets），参数即两端留白收窄量：
+static const CGFloat WI_EDGE_TRIM_LEAD  = 3.0;   // 左侧留白收 3pt
+static const CGFloat WI_EDGE_TRIM_TRAIL = 6.0;   // 右侧留白收 6pt
+// 段宽侧的 trim 保留 0：扣段宽会被"胶囊水平居中"折半（减 6 只得到 3），且有切字风险。
 static const CGFloat WI_TRAIL_TRIM = 0.0;
+
+// ---------- v1.2.109：药丸两端留白 —— method_setImplementation 手写 IMP ----------
+// 为什么不用 %hook/%orig：本方法返回 NSDirectionalEdgeInsets（32 字节），arm64 下超过 16 字节的
+// 结构体走 sret（隐藏返回指针 x8）。v1.2.107 用 Logos %orig 转发，实机拿到未初始化内存 → 垃圾 inset
+// 喂回框架 → 药丸被撑成整屏宽、图标/数字甩到最右。手写 IMP 时函数原型与调用都由编译器生成，
+// sret 天然正确。另外绝不再 clamp 到 maximumOutsets（它可能是 0/未设置，夹一下等于把值打回 0）。
+typedef NSDirectionalEdgeInsets (*WIOutsetsFn)(id, SEL, long long, NSDirectionalEdgeInsets, NSDirectionalEdgeInsets);
+static WIOutsetsFn WIOrigOutsets = NULL;
+static BOOL WIOutsetsInstalled = NO;
+
+// 合理性校验：任何分量 NaN 或超出 [-64, 256] 都视为 ABI/上下文异常，直接放弃改写
+static BOOL WIInsetsSane(NSDirectionalEdgeInsets i) {
+    CGFloat v[4] = { i.top, i.leading, i.bottom, i.trailing };
+    for (int k = 0; k < 4; k++) {
+        if (isnan(v[k]) || v[k] < -64.0 || v[k] > 256.0) return NO;
+    }
+    return YES;
+}
+
+static NSDirectionalEdgeInsets WIHookEdgeOutsets(id self, SEL _cmd, long long mode,
+                                                 NSDirectionalEdgeInsets suggested,
+                                                 NSDirectionalEdgeInsets maximum) {
+    NSDirectionalEdgeInsets ins = (WIOrigOutsets ? WIOrigOutsets(self, _cmd, mode, suggested, maximum)
+                                                : suggested);
+    if (mode != 2) return ins;          // 只管药丸态；大窗/副岛/隐藏一律原样
+    if (!WIBidOf(self)) return ins;     // 非我们注册的元素：原样
+    if (!WIInsetsSane(ins)) {           // 取到的值不合理 → 不改写，用入参兜底
+        return WIInsetsSane(suggested) ? suggested : NSDirectionalEdgeInsetsZero;
+    }
+    CGFloat lead  = ins.leading  - WI_EDGE_TRIM_LEAD;
+    CGFloat trail = ins.trailing - WI_EDGE_TRIM_TRAIL;
+    if (lead  < 0.0) lead  = 0.0;
+    if (trail < 0.0) trail = 0.0;
+    ins.leading  = lead;
+    ins.trailing = trail;
+    return ins;
+}
+
+static void WISetupOutsetsHook(void) {
+    if (WIOutsetsInstalled) return;
+    Class c = NSClassFromString(@"SBPrototypeAdvancedActivityElementViewProvider");
+    if (!c) return;
+    Method m = class_getInstanceMethod(c, @selector(preferredEdgeOutsetsForLayoutMode:suggestedOutsets:maximumOutsets:));
+    if (!m) return;
+    WIOrigOutsets = (WIOutsetsFn)method_setImplementation(m, (IMP)WIHookEdgeOutsets);
+    WIOutsetsInstalled = (WIOrigOutsets != NULL);
+    if (WIOutsetsInstalled) {
+        WILog(@"edge outsets hook installed (lead -%.1f trail -%.1f)", WI_EDGE_TRIM_LEAD, WI_EDGE_TRIM_TRAIL);
+    }
+}
+
 // v1.2.51：bid -> leading 容器（与 WIPillViews 同构的登记表）——mode 切换时 setLayoutMode
 // hook 事件驱动刷内容/复位 frame 用（v1.2.50 的 getter 惰性重建实锤失同步：框架收起时
 // 不再调 getter，容器 frame 残留大窗全宽 → 药丸图标跑到最左边看不见，老板实锤）
@@ -1872,6 +1925,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 
 - (id)_addBulletin:(id)bulletin {
     WISetupNCHooks();   // v1.2.104：首个通知到达时兜底安装（%ctor 时类可能还没加载）
+    WISetupOutsetsHook();   // v1.2.109：同上，留白 hook 的兜底安装点
     id r = %orig;
     @try {
         NSString *bid = WIStrSel(bulletin, @"sectionID");
@@ -2082,6 +2136,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIPersistentBIDs = [NSMutableSet set];
     WIGateOpen = YES;   // v1.2.91：全部状态就绪 → 开闸（非 iOS16 在上方已 return，闸门保持关闭）
     WISetupNCHooks();   // v1.2.104：优先在装载期装（类已在则立即生效，否则 _addBulletin: 兜底再试）
+    WISetupOutsetsHook();   // v1.2.109：药丸两端留白 hook（类不在则 _addBulletin: 兜底再试）
     WIReadPrefs();
     WILog(@"=== NotificationIslandPersist v%@ loaded, springboard pid=%d ===", WI_VERSION, getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landX=%.1f landY=%.1f logging=%d whitelist=%lu",
