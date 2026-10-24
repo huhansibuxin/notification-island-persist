@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.111
+// NotificationIslandPersist v1.2.112
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.111"
+#define WI_VERSION @"1.2.112"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -607,21 +607,31 @@ static void WIFetchIconAsync(NSString *bid) {
 
 // ---------- 药丸视图（图标 + 计数；点击由框架 handleElementViewEvent 承接，勿加手势） ----------
 static char kWILeadingKey;  // 元素 -> leading 容器（v1.2.50 单实例复用）
+static char kWIPillBidKey;  // v1.2.112：leading 容器 -> bundle id（药丸宽度/计数同步用，免传参）
+static UIFont *WIPillFont(void);   // 药丸字体单例，定义在下方（v1.2.112 前向引用）
 static char kWITrailingKey; // 元素 -> trailing（计数）视图（v1.2.50 单实例复用，hidden+零宽表达无计数）
 static char kWITrailCountKey; // v1.2.91：trailing label -> 已渲染的计数值（布局热路径去重缓存）
 // v1.2.90：药丸态 leading 段宽 —— 框架经 sizeThatFitsSize:forProvidedView:inLayoutMode: 协商。
 // v1.2.89 日志 174 次实锤：药丸态框架【只问 LEAD / TRAIL，minimal 零次】→ 药丸宽度就是这两段之和；
 // 之前一直改 minimal 视图当然纹丝不动（"怎么改都不变窄"真凶）。原段宽 32（v1.2.51 复位值），
 // 收窄到 26 = 图标 24 + 左右各 1pt。要整体更窄/更松，只动这一个数。
-static const CGFloat WI_LEAD_PILL_W = 26.0;   // v1.2.107：回 26（图标 24 + 左右各 1pt）——图标大小不再动
+static const CGFloat WI_LEAD_PILL_W = 26.0;   // 图标段宽（图标 24 + 左右各 1pt）——图标大小不再动
 static const CGFloat WI_LEAD_ICON_W = 24.0;   // 段内图标边长（老板定档：图标绝对不能变小）
+// ---------- v1.2.112：药丸结构改为"单一视图"（照灵动通知 1.4.0 的做法）----------
+// 旧结构 = leading 段(26) + trailing 段(数字宽)。trailing 段有**框架槽位下限**（约一个数字宽+
+// 内边距），我们给 4pt 也按更大画 → 数字左对齐贴槽左边、右边空出"一个多数字宽"，且息屏再亮时
+// 数字会从那个空位滑回原位（老板实锤）。扣段宽只会被胶囊居中折半，治不了这个槽位。
+// ⇒ 改成：图标 + 计数装在【同一个 leading 容器】里，trailing 段药丸态恒隐藏零宽。
+//   药丸总宽 = 26 + 数字实测宽 + 2（间距），只有一段就没有槽位下限，右侧不再有空位。
+static const CGFloat WI_PILL_COUNT_GAP = 2.0;  // 图标右缘到数字的间距（再小数字贴图标）
+// 圆角：照灵动通知的做法（它调系统 NCBadgedIconView setIconViewCornerRadius:）。我们自绘
+// imageView，用同款比例：边长 × 0.2237（iOS 图标连续曲率），24pt 边 = 5.37 → 取 5.4。
+static const CGFloat WI_ICON_CORNER_R = 5.4;
 // ⛔ 药丸两端留白走 preferredEdgeOutsetsForLayoutMode: 的两次尝试均已实机证伪，整套代码删除（v1.2.110）：
 //   · 107（Logos %orig）：%orig 在 32 字节结构体 sret 返回路径上拿不到真值 → 垃圾 inset → 药丸撑成整屏；
 //   · 109（手写 IMP，ABI 已正确）：返回值虽对，但把 leading/trailing 各减 3/6 后元素被压到几乎没宽度，
 //     图标与数字都显示不出来 —— 说明这套框架给的是"内容外扩量"，减小它就等于把内容缩没。
 // ⇒ 结论：**药丸两端留白这条路不通，不再尝试**。宽度只走 sizeThatFits 段宽协商（唯一实证可控）。
-// 右边收窄仍用段宽补偿：注意胶囊水平居中 → 段宽减 6，右缘才收 3。
-static const CGFloat WI_TRAIL_TRIM = 6.0;   // v1.2.110：右段宽 −6（视觉上右边留白约收 3pt）
 
 // v1.2.51：bid -> leading 容器（与 WIPillViews 同构的登记表）——mode 切换时 setLayoutMode
 // hook 事件驱动刷内容/复位 frame 用（v1.2.50 的 getter 惰性重建实锤失同步：框架收起时
@@ -635,10 +645,14 @@ static NSMutableDictionary<NSString *, UIView *> *WILeadViews = nil;
 // 大窗布局（老板定版）：左上图标 + 右上计数(trailing 承担) + 下方整排消息；时间显示砍掉
 //（老板 23:52 定档：展开时有时无不再排查，直接下线）
 static void WIInstallLeadingContent(UIView *container, NSString *bid) {
+    objc_setAssociatedObject(container, &kWIPillBidKey, bid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((WI_LEAD_PILL_W - WI_LEAD_ICON_W) / 2.0, 4, WI_LEAD_ICON_W, WI_LEAD_ICON_W)];
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
-    iv.clipsToBounds = YES; // v1.2.39：圆角默认行为撤掉（老板实测定档方角），开关已下线
+    // v1.2.112：图标圆角（老板定档加圆角，照灵动通知 NCBadgedIconView 的比例 边长×0.2237）
+    iv.clipsToBounds = YES;
+    iv.layer.cornerRadius = WI_ICON_CORNER_R;
+    iv.layer.cornerCurve = kCALayerCornerCurveContinuous;
     iv.tag = 101;
     [container addSubview:iv];
     WIRegisterIconSlot(bid, iv);
@@ -681,6 +695,18 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
     senderLb.hidden = YES;
     senderLb.tag = 105;
     [container addSubview:senderLb];
+
+    // v1.2.112：药丸态计数 label（tag=98）—— 图标右侧、同一容器内。
+    // 结构上这是本版的核心：计数不再放 trailing 段（那里有框架槽位下限，右侧永远空一块），
+    // 而是和图标同属一个段 → 段宽 = 26 + 数字宽 + 2，数字右缘就是胶囊内容右缘。
+    // 大窗态(3)隐藏（大窗计数仍由原生 trailing label 摆在右上角，见 contentProviderWillTransition...）
+    UILabel *cntLb = [[UILabel alloc] initWithFrame:CGRectMake(WI_LEAD_PILL_W, 0, 0, WI_PILL_H)];
+    cntLb.textColor = [UIColor whiteColor];
+    cntLb.font = WIPillFont();
+    cntLb.textAlignment = NSTextAlignmentLeft;
+    cntLb.hidden = YES;
+    cntLb.tag = 98;
+    [container addSubview:cntLb];
 }
 
 // v1.2.54：大窗右上角时间（老板定版：右侧不放计数，放当前消息时间）。
@@ -704,19 +730,62 @@ static UIFont *WIPillFont(void) {
     if (!f) f = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
     return f;
 }
-// v1.2.91 CPU：本函数在布局热路径（trailingView getter + sizeThatFits）每帧可能被调，
-// 文本没变就不重复做 Core Text 测量（v1.2.40"没变不动"纪律的延伸）
-static CGFloat WITrailWidthForText(NSString *text) {
+// v1.2.112：药丸数字宽 = 数字实际渲染宽（不扣 trim —— 现在数字在 leading 段内、右缘即内容右缘，
+// 扣了反而贴边被 mask 切）。缓存 + 文本比对：本函数在 sizeThatFits 热路径每帧可能被调。
+static CGFloat WIPillDigitWidth(NSString *text) {
     if (![text length]) return 0.0;
     static NSString *sLast = nil;
     static CGFloat sLastW = 0.0;
     if (sLast && [sLast isEqualToString:text]) return sLastW;
     CGFloat w = ceil([text sizeWithAttributes:@{NSFontAttributeName: WIPillFont()}].width);
-    w -= WI_TRAIL_TRIM;                       // v1.2.110：右段宽扣 6（胶囊居中，右缘约收 3）
-    if (w < 4.0) w = 4.0;                     // 下限：扣完仍要给数字留基础槽位（数字 ink 本身有 side bearing）
+    if (w < 6.0) w = 6.0;
     sLast = [text copy];
     sLastW = w;
     return w;
+}
+
+// v1.2.112：药丸总宽 —— 与 sizeThatFitsSize 协商同源（热路径：只读 label 状态，不做文本测量）。
+// 无计数 = 26（只图标）；有计数 = 26 + 数字宽 + 2。
+static CGFloat WIPillWidth(UIView *lead) {
+    UILabel *lb = (UILabel *)[lead viewWithTag:98];
+    if (!lb || lb.hidden) return WI_LEAD_PILL_W;
+    CGFloat dw = lb.frame.size.width;
+    if (dw < 1.0) return WI_LEAD_PILL_W;
+    return WI_LEAD_PILL_W + dw + WI_PILL_COUNT_GAP;
+}
+
+// v1.2.112：药丸态计数同步（唯一入口）。文本/显隐/frame/容器宽度一次写完。
+// mode==2 才显示数字并改容器宽；大窗(3) 隐藏（右上角计数由 trailing label 承担）、不动框架给的卡宽。
+static void WISyncLeadPill(UIView *lead, NSString *bid, long long mode) {
+    UILabel *lb = (UILabel *)[lead viewWithTag:98];
+    if (!lb) return;
+    BOOL show = WIPrefShowCount && (mode == 2);
+    NSInteger count = [WICounts[bid] integerValue];
+    if (count < 1) count = 1;
+    NSString *t = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
+    if (![lb.text isEqualToString:t]) lb.text = t;
+    if (lb.hidden != !show) lb.hidden = !show;
+    UIFont *f = WIPillFont();
+    if (lb.font != f) lb.font = f;
+    if (lb.textAlignment != NSTextAlignmentLeft) lb.textAlignment = NSTextAlignmentLeft;
+    CGFloat dw = show ? WIPillDigitWidth(t) : 0.0;
+    // v1.2.112：几何统一无动画直写（本函数是事件驱动调用，落在主线程/布局回调里，
+    // 不包无动画会吃到 0.25s 隐式动画 → 数字宽度/容器宽度"滑"一下）
+    [UIView performWithoutAnimation:^{
+        CGRect lf = lb.frame;
+        if (lf.origin.x != WI_LEAD_PILL_W || lf.origin.y != 0.0 ||
+            lf.size.width != dw || lf.size.height != WI_PILL_H) {
+            lb.frame = CGRectMake(WI_LEAD_PILL_W, 0.0, dw, WI_PILL_H);
+        }
+        if (mode == 2) {
+            CGFloat w = WI_LEAD_PILL_W + (show ? dw + WI_PILL_COUNT_GAP : 0.0);
+            CGRect vf = lead.frame;
+            if (fabs(vf.size.width - w) > 0.5 || fabs(vf.size.height - WI_PILL_H) > 0.5) {
+                vf.size = CGSizeMake(w, WI_PILL_H);
+                lead.frame = vf;
+            }
+        }
+    }];
 }
 
 // v1.2.55：收起瞬时归位终版——同步 frame 复位（异步写入=连锁转场=慢滑，v1.2.55 已实锤
@@ -727,9 +796,13 @@ static CGFloat WITrailWidthForText(NSString *text) {
 //（与计数 v1.2.56 预钉同方案），视觉动画完全交给框架胶囊转场自带的那套（系统动画
 // 本来就快且正确）。自加短动画与系统转场叠加反而多余
 static void WISnapToPill(UIView *v, UILabel *tlb) {
+    // v1.2.112：先把 leading 容器内的计数与总宽同步成药丸态（唯一权威），再落 frame。
+    // 容器已关联 bid；拿不到就按"只有图标"处理。整段包在无动画里（含 sync 的 frame 写）。
+    NSString *snapBid = objc_getAssociatedObject(v, &kWIPillBidKey);
     [UIView performWithoutAnimation:^{
+        if (snapBid) WISyncLeadPill(v, snapBid, 2);
         CGRect f = v.frame;
-        f.size = CGSizeMake(WI_LEAD_PILL_W, WI_PILL_H);   // v1.2.90：药丸段宽 32→WI_LEAD_PILL_W（与框架协商一致）
+        f.size = CGSizeMake(WIPillWidth(v), WI_PILL_H);   // v1.2.112：26 + 数字宽 + 2（单一视图）
         v.frame = f;
         UILabel *msgLb = (UILabel *)[v viewWithTag:103];
         if (msgLb && !msgLb.hidden) msgLb.hidden = YES;
@@ -748,8 +821,8 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
         if (senderLb && !senderLb.hidden) senderLb.hidden = YES;
         if (tlb) {
             CGRect tf = tlb.frame;
-            tf.origin.x = WI_LEAD_PILL_W; tf.origin.y = 0;   // 紧贴收窄后的 leading 右缘
-            tf.size.width = WITrailWidthForText(tlb.text);   // v1.2.91 定版B：段宽随数字实际宽度
+            tf.origin.x = f.size.width; tf.origin.y = 0;
+            tf.size.width = 0;                 // v1.2.112：药丸态计数在 leading 容器内，trailing 恒零宽
             tf.size.height = WI_PILL_H;
             tlb.frame = tf;
             // v1.2.62：大窗态框架会经 _updateLabel:forLayoutMode: 把计数换成大号字体
@@ -761,14 +834,14 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
     }];
 }
 
-// trailing：未读计数（v1.2.91 老板定版 B：宽 = 数字实际渲染宽，一位数比原固定 20 更窄）
+// trailing：大窗右上角的计数 label（v1.2.112：药丸态不再用它，药丸计数已移到 leading 容器内 tag=98）
+// 宽固定 20 —— 落点/宽度在 contentProviderWillTransitionToSize 里按时间 label 右缘钉死，不参与药丸宽度协商。
 static UIView *WIBuildCountView(NSString *bid) {
     NSInteger count = [WICounts[bid] integerValue];
     if (count < 1) count = 1;
     NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
-    CGFloat w = WITrailWidthForText(text);
 
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, w, WI_PILL_H)];
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 20.0, WI_PILL_H)];
     lb.textColor = [UIColor whiteColor];
     lb.font = WIPillFont();
     lb.text = text;
@@ -806,6 +879,8 @@ static UIView *WIBuildPillView(NSString *bid) {
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.clipsToBounds = YES;
+    iv.layer.cornerRadius = WI_ICON_CORNER_R;   // v1.2.112：与 leading 图标同款圆角
+    iv.layer.cornerCurve = kCALayerCornerCurveContinuous;
     iv.tag = 101;
     [container addSubview:iv];
     WIRegisterIconSlot(bid, iv);
@@ -830,13 +905,19 @@ static UIView *WIBuildPillView(NSString *bid) {
     return container;
 }
 
-// v1.2.91：minimal 视图不上屏（框架只询问 leading/trailing 段）→ 本函数只刷文本，不再做
-// 宽度重排。药丸宽度 = sizeThatFitsSize 对 LEAD/TRAIL 协商 + 计数段 getter 现值决定。
+// v1.2.112：通知到达/计数变化 → 同时刷 minimal 占位 label(tag=99) 与**上屏的** leading 容器
+// 内计数 label(tag=98)。药丸宽度由 leading 容器的段宽决定（见 sizeThatFitsSize）。
 static void WIUpdatePill(NSString *bid) {
     UIView *v = WIPillViews[bid];
-    if (!v) return;
-    UILabel *lb = (UILabel *)[v viewWithTag:99];
-    if (lb) lb.text = [NSString stringWithFormat:@"%ld", (long)[WICounts[bid] integerValue]];
+    if (v) {
+        UILabel *lb = (UILabel *)[v viewWithTag:99];
+        if (lb) lb.text = [NSString stringWithFormat:@"%ld", (long)[WICounts[bid] integerValue]];
+    }
+    UIView *lead = WILeadViews[bid];
+    if (lead) {
+        long long lm = WILastMode[bid] ? [WILastMode[bid] longLongValue] : 2;
+        WISyncLeadPill(lead, bid, lm);
+    }
 }
 
 // v1.2.41 主/副岛判定（v1.2.39 日志实锤纠错）：
@@ -846,10 +927,14 @@ static void WIUpdatePill(NSString *bid) {
 //   → 大岛只有图标没数字（实测截图实锤）。改为恒建 label 用 hidden 控制显隐。
 static void WIUpdatePillForMode(NSString *bid, long long mode) {
     UIView *v = WIPillViews[bid];
-    if (!v) return;
-    // v1.2.91：minimal 视图仅协议占位（不上屏）→ 只同步计数 label 显隐，宽度归框架协商
-    UILabel *lb = (UILabel *)[v viewWithTag:99];
-    if (lb) lb.hidden = !(WIPrefShowCount && mode == 2);
+    if (v) {
+        // v1.2.91：minimal 视图仅协议占位（不上屏）→ 只同步计数 label 显隐，宽度归框架协商
+        UILabel *lb = (UILabel *)[v viewWithTag:99];
+        if (lb) lb.hidden = !(WIPrefShowCount && mode == 2);
+    }
+    // v1.2.112：真正上屏的计数在 leading 容器内 —— 文本/显隐/容器宽度一并同步
+    UIView *lead = WILeadViews[bid];
+    if (lead) WISyncLeadPill(lead, bid, mode);
 }
 
 // ---------- 前台 App 监听 ----------
@@ -1311,6 +1396,8 @@ static void WIUpdateLandscapeIsland(void) {
                 if (exp) {
                     // 进大窗：填最新内容 + minimalView 药丸视图藏起（防双图标第二来源）
                     if (pill) pill.hidden = YES;
+                    // v1.2.112：药丸内计数(tag=98)隐藏——大窗计数由 trailing label 摆在右上角
+                    if (lead) WIUpdatePillForMode(bid, 3);
                     if (lead) {
                         UIImageView *iv = (UIImageView *)[lead viewWithTag:101];
                         UIView *dot = [lead viewWithTag:102];
@@ -1352,6 +1439,9 @@ static void WIUpdateLandscapeIsland(void) {
                             UILabel *msgLb = (UILabel *)[lead viewWithTag:103];
                             if (msgLb) msgLb.hidden = YES;
                             WISnapToPill(lead, objc_getAssociatedObject(self, &kWITrailingKey));   // 瞬时归位+计数防跳
+                            // v1.2.112：WISnapToPill 按药丸态(2)同步过计数，这里按真实 mode 再校一次
+                            //（退出到大窗外的 1/0/-1 不显示数字，只有真药丸态 2 显示）
+                            WIUpdatePillForMode(bid, mode);
                         }];
                     }
                 }
@@ -1395,31 +1485,12 @@ static void WIUpdateLandscapeIsland(void) {
     if (mode != 2) return orig;
     UIView *lead = objc_getAssociatedObject(self, &kWILeadingKey);
     UILabel *trail = objc_getAssociatedObject(self, &kWITrailingKey);
-    // v1.2.111 一次性探针（只打第一次，之后只有一次 BOOL 判断）：老板实测 trim 从 0 改到 6
-    // 画面宽度一点没变 → 高度怀疑框架传进来的 forProvidedView 不是我们那两个视图（而是它自己
-    // 包的一层容器），于是下面两个 `v ==` 分支全不命中、永远返回 %orig（框架默认段宽≈一个数字+内边距）。
-    // 记 v 身份 + 框架默认返回值 + 我们两个视图的实际 frame，一次就能判定。
-    static BOOL sFitsProbeDone = NO;
-    if (!sFitsProbeDone && (lead || trail)) {   // 只对我们的元素采一次，别被别的元素先消耗掉
-        sFitsProbeDone = YES;
-        WILog(@"FITS probe v=%@ isLead=%d isTrail=%d orig=%.1fx%.1f leadW=%.1f trailW=%.1f trailSup=%@ supB=%@ sug=%.1fx%.1f",
-              NSStringFromClass([v class]),
-              (v == lead) ? 1 : 0,
-              (v == (UIView *)trail) ? 1 : 0,
-              orig.width, orig.height,
-              lead ? lead.frame.size.width : -1.0,
-              trail ? trail.frame.size.width : -1.0,
-              trail ? NSStringFromClass([trail.superview class]) : @"-",
-              (trail && trail.superview) ? NSStringFromCGSize(trail.superview.bounds.size) : @"-",
-              suggested.width, suggested.height);
-    }
     if (!lead && !trail) return orig;      // 非我们的元素：完全沿用框架默认实现
     CGFloat hh = (orig.height > 1.0) ? orig.height : WI_PILL_H;   // 高度返 0 框架无所适从
-    if (v == lead) return CGSizeMake(WI_LEAD_PILL_W, hh);
-    if (v == (UIView *)trail) {            // 计数段：数字实际渲染宽（隐藏/无文本 = 0）
-        if (trail.hidden || ![trail.text length]) return CGSizeMake(0.0, hh);
-        return CGSizeMake(WITrailWidthForText(trail.text), hh);
-    }
+    // ⭐ v1.2.112（照灵动通知 1.4.0 的做法）：药丸 = 单一段。图标与计数同在 leading 容器里，
+    // 段宽直接等于"图标 + 数字 + 间距"，框架没有第二个段可以套用槽位下限 → 数字右侧不再留空。
+    if (v == lead) return CGSizeMake(WIPillWidth(lead), hh);
+    if (v == (UIView *)trail) return CGSizeMake(0.0, hh);   // 药丸态 trailing 恒零宽（计数在 leading 内）
     return orig;
 }
 
@@ -1454,11 +1525,15 @@ static void WIUpdateLandscapeIsland(void) {
     if (!bid) return %orig;   // v1.2.59 铁律：框架自建实例一律走原生内容（否则双岛空白卡）
     UIView *v = objc_getAssociatedObject(self, &kWILeadingKey);
     if (!v) {
-        v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, WI_LEAD_PILL_W, 32)];   // v1.2.90：药丸态 leading 段宽
+        v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, WI_LEAD_PILL_W, WI_PILL_H)];   // v1.2.112：药丸态单一容器
         v.backgroundColor = [UIColor clearColor];
         v.clipsToBounds = YES;
         objc_setAssociatedObject(self, &kWILeadingKey, v, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         WIInstallLeadingContent(v, bid);
+        // v1.2.112：首次装配后立刻把计数 label 与总宽摆成药丸态（之后由 setLayoutMode /
+        // 通知到达事件驱动同步，本 getter 保持"哑"）
+        long long lm = WILastMode[bid] ? [WILastMode[bid] longLongValue] : 2;
+        WISyncLeadPill(v, bid, (lm == 3) ? 3 : 2);
     }
     if (WILeadViews[bid] != v) WILeadViews[bid] = v;
     return v;
@@ -1480,16 +1555,20 @@ static void WIUpdateLandscapeIsland(void) {
     // v1.2.61：大窗计数继续用原生这个 label（不新建），只由转场回调把它的落点从
     // 灵动岛药丸位置（被摄像头挡住显示不全，老板截图实锤"白点就是 1"）挪到
     // 时间正下方、与发送人同行的位置
-    BOOL showCnt = (WIPrefShowCount && (liveMode == 2 || liveMode == 3));
+    // v1.2.112：药丸态(2)的计数已移到 leading 容器内（tag=98）——trailing 只在**大窗(3)**显示。
+    // 这样药丸只有一个段，宽度可控；trailing 在药丸态恒 hidden+零宽，不贡献宽度也不再留槽位空洞。
+    BOOL showCnt = (WIPrefShowCount && liveMode == 3);
     UILabel *lb = objc_getAssociatedObject(self, &kWITrailingKey);
     if (!lb) {
         lb = (UILabel *)WIBuildCountView(bid);
         objc_setAssociatedObject(self, &kWITrailingKey, lb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (!showCnt) {
-        // 隐藏态：清缓存键（恢复显示时必然重建），hidden + 零宽表达
-        objc_setAssociatedObject(lb, &kWITrailCountKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // 隐藏态：清缓存键（恢复显示时必然重建），hidden + 零宽表达。
+        // v1.2.112 CPU：药丸态(2)现在恒走这里 —— 稳态下不做任何写（每帧只读两次属性就返回），
+        // 只在第一次/刚切换时清一次缓存键。
         if (!lb.hidden || lb.frame.size.width != 0) {
+            objc_setAssociatedObject(lb, &kWITrailCountKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             lb.hidden = YES;
             CGRect hf = lb.frame;
             if (hf.size.width != 0) { hf.size.width = 0; lb.frame = hf; }
@@ -1506,14 +1585,8 @@ static void WIUpdateLandscapeIsland(void) {
     if (lb.hidden) lb.hidden = NO;
     NSString *t = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
     if (![lb.text isEqualToString:t]) lb.text = t;
-    // v1.2.91 定版B：药丸态(2)宽度 = 数字实际渲染宽（一位数比原固定 20 更窄），与
-    // sizeThatFits 协商同源；大窗态(3)的落点/宽度由转场回调与 _updateLabel: 专门摆位
-    //（贴时间行右缘），本 getter 不接管几何，免与它们互相覆盖。
-    if (liveMode == 2) {
-        CGFloat tw = WITrailWidthForText(t);
-        CGRect f = lb.frame;
-        if (fabs(f.size.width - tw) > 0.5) { f.size.width = tw; lb.frame = f; }
-    }
+    // v1.2.91 定版B（v1.2.112 调整）：大窗态(3)的落点/宽度由转场回调与 _updateLabel: 专门摆位
+    //（贴时间行右缘），本 getter 不接管几何，免与它们互相覆盖。药丸态的计数不在这里。
     objc_setAssociatedObject(lb, &kWITrailCountKey, @(count), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return lb;
 }
@@ -1608,6 +1681,9 @@ static void WIUpdateLandscapeIsland(void) {
             // 参数只报 37x37 不可信，任何岛报大卡时更新全局
             //（v1.2.91：高度只写不读，字段已删）
             WICardWidth = s.width;
+            // v1.2.112：大窗态隐藏药丸内计数（tag=98），右上角计数由 trailing label 承担
+            UILabel *pillCntLb = (UILabel *)[v viewWithTag:98];
+            if (pillCntLb && !pillCntLb.hidden) pillCntLb.hidden = YES;
             CGRect f = v.frame;
             f.size = s;
             // v1.2.67（老板定版"直接让容器原点不要变"）：展开时把容器原点一并钉死左上角。
@@ -1662,6 +1738,9 @@ static void WIUpdateLandscapeIsland(void) {
             // 计数放右上角时间槽（cw-52,8，主岛时间实测该区可见，摄像头在卡中部）
             UILabel *tlb = objc_getAssociatedObject(self, &kWITrailingKey);
             WISnapToPill(v, tlb);
+            // v1.2.112：副岛计数仍用 trailing label（右上角），隐藏药丸内计数
+            UILabel *pcLb = (UILabel *)[v viewWithTag:98];
+            if (pcLb && !pcLb.hidden) pcLb.hidden = YES;
             [UIView performWithoutAnimation:^{
                 CGRect f = v.frame;
                 f.origin = CGPointMake(29.0, 4.0);   // 图标在 v 内 (4,4) → 绝对 (33,8) 与主岛展开一致(左内容+15pt)
