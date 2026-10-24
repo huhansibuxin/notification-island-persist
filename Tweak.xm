@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.105
+// NotificationIslandPersist v1.2.106
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.105"
+#define WI_VERSION @"1.2.106"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -120,28 +120,6 @@ static void WILog(NSString *fmt, ...) {
 
 static id WITrySel(id obj, NSString *selName);   // 前声明：定义在下方，部分助手函数提前复用
 
-// 常开诊断日志（不受 WIPrefLogging 开关限制）——独立文件 NotifIslandPersist.diag.log。
-// 不复用 WILog 的常驻句柄：两处争同一文件时 NSFileHandle 会返回 nil 导致诊断静默丢弃（1.2.100 实测 0 行）；
-// fopen("a") 是 O_APPEND，内核保证原子追加，且 rm 后下次自动重建。
-static void WIDiagLog(NSString *fmt, ...) {
-    va_list ap; va_start(ap, fmt);
-    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
-    va_end(ap);
-    NSString *line = [NSString stringWithFormat:@"[%@] [DIAG] %@\n", [NSDate date], msg];
-    @try {
-        NSString *path = @"/var/mobile/Library/Logs/NotifIslandPersist.diag.log";
-        NSString *dir = [path stringByDeletingLastPathComponent];
-        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-        const char *cpath = [path fileSystemRepresentation];
-        FILE *f = fopen(cpath, "a");
-        if (f) {
-            const char *cstr = [line UTF8String];
-            fwrite(cstr, 1, strlen(cstr), f);
-            fclose(f);
-        }
-    } @catch (id e) {}
-}
-
 // v1.2.105：NCNotificationRequest / NCNotificationAction 编译期最小声明。
 // 系统头里没有这两个私有类（dump 实锤真名），这里只声明用到的三个方法——
 // 直连调用，不再用 NSInvocation/KVC/performSelector 绕路。
@@ -164,12 +142,10 @@ static void WIDiagLog(NSString *fmt, ...) {
 // NCBulletinActionRunner），点按时用它执行——那就是原生点按本身。
 //
 // 开销：钩子只在"通知到达"事件触发（非每帧），每次仅「读 sectionIdentifier + 读 defaultAction
-// + 加锁写一个字典槽」，无 IO、无主线程投递；点按时一次 NSInvocation + 一行诊断。
+// + 加锁写一个字典槽」，无 IO、无主线程投递；点按时一次 NSInvocation（失败才走一行日志）。
 static NSMutableDictionary<NSString *, id> *WIActions = nil;   // v1.2.105 sectionID -> NCNotificationAction
 static os_unfair_lock WIActionsLock = OS_UNFAIR_LOCK_INIT;
 static IMP WIOrigPostReq = NULL;
-static IMP WIOrigWillPresent = NULL;
-static IMP WIOrigWillPresentSup = NULL;
 static BOOL WIReqHookDone = NO;
 
 static void WICacheActionForRequest(id req) {
@@ -196,27 +172,15 @@ static id WICachedAction(NSString *sid) {
     return a;
 }
 
-// 三个抓取点各自只打一次"首次命中"标记（不是每条通知都写盘）——用来确认哪条路径实际在跑。
-static void WIReqHookTag(int which) {
-    static BOOL seen[3] = {NO, NO, NO};
-    if (which < 0 || which > 2) return;
-    if (seen[which]) return;
-    seen[which] = YES;
-    WIDiagLog(@"NC-CAP first=%s", which == 0 ? "postNotificationWithRequest:" :
-              (which == 1 ? "willPresentNotificationRequest:" : "willPresentNotificationRequest:suppressAlerts:"));
-}
-
+// v1.2.106：抓取点收敛为唯一一个。
+// 实机日志（1.2.105）实锤：三个候选里 postNotificationWithRequest: 与
+// destination:willPresentNotificationRequest:suppressAlerts: 会跑，无 suppressAlerts 变体零命中。
+// 而 NCNotificationRequest 不可变、defaultAction 在请求构造时即确定 → post 阶段已完整，
+// 且 post 是覆盖所有投递场景的总漏斗（suppressAlerts 变体只在走到某 destination 时才触发）。
+// 故只保留 post 一处，另两个钩子不再安装（连钩子都不装，彻底零冗余）。
 static id WIHookPostReq(id self, SEL _cmd, id req) {
-    WICacheActionForRequest(req); WIReqHookTag(0);
+    WICacheActionForRequest(req);
     return WIOrigPostReq ? ((id (*)(id, SEL, id))WIOrigPostReq)(self, _cmd, req) : nil;
-}
-static id WIHookWillPresent(id self, SEL _cmd, id dest, id req) {
-    WICacheActionForRequest(req); WIReqHookTag(1);
-    return WIOrigWillPresent ? ((id (*)(id, SEL, id, id))WIOrigWillPresent)(self, _cmd, dest, req) : nil;
-}
-static id WIHookWillPresentSup(id self, SEL _cmd, id dest, id req, BOOL sup) {
-    WICacheActionForRequest(req); WIReqHookTag(2);
-    return WIOrigWillPresentSup ? ((id (*)(id, SEL, id, id, BOOL))WIOrigWillPresentSup)(self, _cmd, dest, req, sup) : nil;
 }
 
 // 钩子安装：类存在才装，装成功一次即止。由 %ctor 与 _addBulletin: 双入口调用（事件驱动，无轮询）。
@@ -224,15 +188,11 @@ static void WISetupNCHooks(void) {
     if (WIReqHookDone) return;
     Class c = NSClassFromString(@"NCNotificationDispatcher");
     if (!c) return;
-    int n = 0;
-    Method m1 = class_getInstanceMethod(c, NSSelectorFromString(@"postNotificationWithRequest:"));
-    if (m1) { WIOrigPostReq = method_setImplementation(m1, (IMP)WIHookPostReq); n++; }
-    Method m2 = class_getInstanceMethod(c, NSSelectorFromString(@"destination:willPresentNotificationRequest:"));
-    if (m2) { WIOrigWillPresent = method_setImplementation(m2, (IMP)WIHookWillPresent); n++; }
-    Method m3 = class_getInstanceMethod(c, NSSelectorFromString(@"destination:willPresentNotificationRequest:suppressAlerts:"));
-    if (m3) { WIOrigWillPresentSup = method_setImplementation(m3, (IMP)WIHookWillPresentSup); n++; }
-    WIReqHookDone = (n > 0);
-    WIDiagLog(@"NC-HOOK installed=%d count=%d", WIReqHookDone ? 1 : 0, n);
+    Method m = class_getInstanceMethod(c, NSSelectorFromString(@"postNotificationWithRequest:"));
+    if (!m) return;
+    WIOrigPostReq = method_setImplementation(m, (IMP)WIHookPostReq);
+    WIReqHookDone = (WIOrigPostReq != NULL);
+    if (WIReqHookDone) WILog(@"NC hook installed (postNotificationWithRequest:)");
 }
 
 // 点按：用缓存的原生 action 执行 → 等同原生点按（App 收到通知响应自己跳对应会话）。
@@ -241,16 +201,16 @@ static BOOL WIActivateNativeNotification(NSString *bid) {
     if (![bid length]) return NO;
     @try {
         NCNotificationAction *action = (NCNotificationAction *)WICachedAction(bid);
-        if (!action) { WIDiagLog(@"TAP-NATIVE no-action bid=%@", bid); return NO; }
+        if (!action) { WILog(@"tap: no cached action bid=%@", bid); return NO; }
         id runner = [action actionRunner];
-        if (!runner) { WIDiagLog(@"TAP-NATIVE no-runner bid=%@ action=%@", bid, NSStringFromClass([action class])); return NO; }
+        if (!runner) { WILog(@"tap: no runner bid=%@ action=%@", bid, NSStringFromClass([action class])); return NO; }
         SEL runSel = NSSelectorFromString(@"executeAction:fromOrigin:endpoint:withParameters:completion:");
         if (![runner respondsToSelector:runSel]) {
-            WIDiagLog(@"TAP-NATIVE no-runSel runner=%@", NSStringFromClass([runner class]));
+            WILog(@"tap: runner lacks executeAction bid=%@ runner=%@", bid, NSStringFromClass([runner class]));
             return NO;
         }
         NSMethodSignature *sg = [runner methodSignatureForSelector:runSel];
-        if (!sg) { WIDiagLog(@"TAP-NATIVE no-sig runner=%@", NSStringFromClass([runner class])); return NO; }
+        if (!sg) { WILog(@"tap: no signature bid=%@ runner=%@", bid, NSStringFromClass([runner class])); return NO; }
         NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
         [inv setTarget:runner]; [inv setSelector:runSel];
         id origin = nil, endpoint = nil, params = nil, completion = nil;
@@ -260,10 +220,10 @@ static BOOL WIActivateNativeNotification(NSString *bid) {
         [inv setArgument:&params     atIndex:5];
         [inv setArgument:&completion atIndex:6];
         [inv invoke];
-        WIDiagLog(@"TAP-NATIVE executed bid=%@ runner=%@", bid, NSStringFromClass([runner class]));
+        WILog(@"tap: native action executed bid=%@ runner=%@", bid, NSStringFromClass([runner class]));
         return YES;
     } @catch (id e) {
-        WIDiagLog(@"TAP-NATIVE exception bid=%@ err=%@", bid, e);
+        WILog(@"tap: native action failed bid=%@ err=%@", bid, e);
         return NO;
     }
 }
