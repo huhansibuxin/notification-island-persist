@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.107
+// NotificationIslandPersist v1.2.108
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.107"
+#define WI_VERSION @"1.2.108"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -615,12 +615,11 @@ static char kWITrailCountKey; // v1.2.91：trailing label -> 已渲染的计数�
 // 收窄到 26 = 图标 24 + 左右各 1pt。要整体更窄/更松，只动这一个数。
 static const CGFloat WI_LEAD_PILL_W = 26.0;   // v1.2.107：回 26（图标 24 + 左右各 1pt）——图标大小不再动
 static const CGFloat WI_LEAD_ICON_W = 24.0;   // 段内图标边长（老板定档：图标绝对不能变小）
-// v1.2.107：药丸两端那截留白是框架按元素 edgeOutsets 画的，不在我们视图里、也不由段宽决定。
-// → 一律走 preferredEdgeOutsetsForLayoutMode:（正统入口，见下方 hook），段宽/图标/数字全不动。
-// 段宽侧的 trim 归零：扣段宽会被"胶囊水平居中"折半（减 6 只得到 3），且有切字风险，弃用。
+// v1.2.107：药丸两端那截留白是框架按元素 edgeOutsets 画的，不在我们视图里。
+// 曾试图用 preferredEdgeOutsetsForLayoutMode: 直接收（leading -3 / trailing -6），实机把药丸撑成
+// 整屏宽 → v1.2.108 整体回退（详见该处注释）。当前布局与 v1.2.106 一致。
+// 段宽侧的 trim 保留为 0：扣段宽会被"胶囊水平居中"折半（减 6 只得到 3），且有切字风险。
 static const CGFloat WI_TRAIL_TRIM = 0.0;
-static const CGFloat WI_EDGE_TRIM_LEAD  = 3.0;   // 左侧留白收 3pt
-static const CGFloat WI_EDGE_TRIM_TRAIL = 6.0;   // 右侧留白收 6pt
 // v1.2.51：bid -> leading 容器（与 WIPillViews 同构的登记表）——mode 切换时 setLayoutMode
 // hook 事件驱动刷内容/复位 frame 用（v1.2.50 的 getter 惰性重建实锤失同步：框架收起时
 // 不再调 getter，容器 frame 残留大窗全宽 → 药丸图标跑到最左边看不见，老板实锤）
@@ -1403,26 +1402,13 @@ static void WIUpdateLandscapeIsland(void) {
     return orig;
 }
 
-// v1.2.107：药丸两端留白的正确入口。
-// v1.2.91 曾把 v1.2.89 的打点版整段删掉（当时只为采集数据、返回 %orig）——现在重新启用，但这次真改值。
-// 语义：元素声明「内容离胶囊边缘多远」，框架按 leading/trailing 收紧胶囊。只动药丸态(mode 2)，
-// 大窗(3)/副岛等一律原样；非我们注册的元素也原样（WIBidOf 判空）。
-// 相比扣段宽：不受"胶囊水平居中"折半影响，也不会切数字、不动图标。调参只改 WI_EDGE_TRIM_*。
-- (NSDirectionalEdgeInsets)preferredEdgeOutsetsForLayoutMode:(long long)mode suggestedOutsets:(NSDirectionalEdgeInsets)suggested maximumOutsets:(NSDirectionalEdgeInsets)maximum {
-    NSDirectionalEdgeInsets ins = %orig;
-    if (mode != 2) return ins;
-    if (!WIBidOf(self)) return ins;
-    CGFloat lead  = ins.leading  - WI_EDGE_TRIM_LEAD;
-    CGFloat trail = ins.trailing - WI_EDGE_TRIM_TRAIL;
-    if (lead  < 0.0) lead  = 0.0;
-    if (trail < 0.0) trail = 0.0;
-    if (lead  > maximum.leading)  lead  = maximum.leading;   // 框架上限不可越
-    if (trail > maximum.trailing) trail = maximum.trailing;
-    ins.leading  = lead;
-    ins.trailing = trail;
-    (void)suggested;
-    return ins;
-}
+// ⛔ v1.2.107 的 preferredEdgeOutsetsForLayoutMode: 改写**已回退**（v1.2.108）：
+// 实机表现 = 药丸被撑成整条屏宽（图标/数字被甩到最右），布局彻底崩。
+// 签名本身没错（dump 实锤 NSDirectionalEdgeInsets），怀疑点：
+//   ① 把返回值 clamp 到 maximumOutsets —— 若框架给的 maximum 是 0/未设置，会被夹成 0 → 内容贴边撑满；
+//   ② Logos 对"结构体返回 + 两个结构体参数"的 %orig 转发是否真的取到了原实现值。
+// 将来若再碰，只走这两条：用 method_setImplementation 手写 IMP（ABI 自控）+ 绝不 clamp 到 maximum。
+// 在那之前，药丸宽度只走 sizeThatFits 协商 + 段宽（唯一已实证可控的路径）。
 
 // 药丸（最小态）视图：图标 + 计数（直接返回自己的紧凑视图，v1.1.0 实测药丸由 leading+trailing 拼成）
 // 注意：本 getter 每帧布局都会被调（日志实测每秒几十次），里面严禁做日志/IO/系统调用
