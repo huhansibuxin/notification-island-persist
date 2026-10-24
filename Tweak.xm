@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.113
+// NotificationIslandPersist v1.2.114
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.113"
+#define WI_VERSION @"1.2.114"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -419,22 +419,35 @@ static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
     if (![arr containsObject:iv]) [arr addObject:iv];
 }
 
-// ---------- v1.2.113：图标圆角（照灵动通知 setIconViewCornerRadius: 的思路） ----------
+// ---------- 图标圆角（照灵动通知 setIconViewCornerRadius: 的思路） ----------
 // 灵动通知调系统 NCBadgedIconView 的 setIconViewCornerRadius:，我们自绘 UIImageView，
 // 等价做法就是直接设 layer 圆角。radius 取「边长 × 比例」，跟着图标尺寸走，改一个比例就能调松紧。
-static const CGFloat WI_ICON_CORNER_RATIO = 0.30;   // 24pt → 7.2pt（比 iOS 图标标准 22.37% 更圆一档）
+// v1.2.113 用 0.30（24pt→7.2pt）：实机确实变圆了，但只是"四角变光滑"，老板 2026-10-24 定档试正圆。
+static const CGFloat WI_ICON_CORNER_RATIO = 0.5;    // 0.5 = 正圆；0.30 = 圆角方形（iOS 图标标准约 0.2237）
 
 // 幂等：可以反复调用（复位 frame 后再补一次也不会出问题）
-static void WIApplyIconCorner(UIImageView *iv) {
+// where：调用点标记（字符串字面量，指针唯一），每个来源只记一次日志——用来确认药丸/副岛/横屏
+// 到底是哪一处图标真正上屏（老板要求"看日志是哪一个命中的"）。仅 WILog 打点，受调试开关控制。
+static void WIApplyIconCorner(UIImageView *iv, const char *where) {
     if (!iv) return;
     CGFloat side = iv.bounds.size.width;
     if (side <= 0.5) side = iv.frame.size.width;
     if (side <= 0.5) return;                 // 尺寸还没定：等 frame 定下来再补（见 WISnapToPill）
+    CGFloat r = side * WI_ICON_CORNER_RATIO;
     iv.clipsToBounds = YES;
     iv.layer.masksToBounds = YES;
-    iv.layer.cornerRadius = side * WI_ICON_CORNER_RATIO;
+    iv.layer.cornerRadius = r;
     if ([iv.layer respondsToSelector:@selector(setCornerCurve:)]) {
         iv.layer.cornerCurve = kCACornerCurveContinuous;   // 连续曲率，观感与系统图标一致
+    }
+    static const void *sSeen[6] = {0};
+    static int sSeenN = 0;
+    BOOL seen = NO;
+    for (int i = 0; i < sSeenN; i++) if (sSeen[i] == (const void *)where) { seen = YES; break; }
+    if (!seen && sSeenN < 6) {
+        sSeen[sSeenN++] = (const void *)where;
+        WILog(@"ICON corner hit=%s side=%.1f r=%.1f bounds=%@", where, side, r,
+              NSStringFromCGRect(iv.bounds));
     }
 }
 
@@ -617,7 +630,7 @@ static void WIFetchIconAsync(NSString *bid) {
             for (UIImageView *iv in arr) {
                 if (![iv isKindOfClass:[UIImageView class]]) continue;
                 iv.image = img;
-                WIApplyIconCorner(iv);   // v1.2.113：图标到位后补一次（幂等，事件点一次）
+                WIApplyIconCorner(iv, "async");   // 图标到位后补一次（幂等，事件点一次）
                 for (UIView *sib in iv.superview.subviews)
                     if (sib.tag == 102) sib.hidden = YES;
             }
@@ -651,7 +664,7 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.clipsToBounds = YES; // v1.2.39 的"方角"定档作废：v1.2.113 老板要求圆角
-    WIApplyIconCorner(iv);  // v1.2.113：圆角照灵动通知思路（layer 圆角 + 连续曲率）
+    WIApplyIconCorner(iv, "lead");   // 圆角（lead = 药丸/大窗左侧图标，实测最可能上屏的那处）
     iv.tag = 101;
     [container addSubview:iv];
     WIRegisterIconSlot(bid, iv);
@@ -753,7 +766,7 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
         UIImageView *iv = (UIImageView *)[v viewWithTag:101];
         if (iv) {
             iv.frame = CGRectMake((WI_LEAD_PILL_W - WI_LEAD_ICON_W) / 2.0, 4, WI_LEAD_ICON_W, WI_LEAD_ICON_W);
-            WIApplyIconCorner(iv);   // v1.2.113：回药丸态补一次圆角（幂等，事件点一次，非每帧）
+            WIApplyIconCorner(iv, "snap");   // 回药丸态补一次圆角（幂等，事件点一次，非每帧）
         }
         UIView *dot = [v viewWithTag:102];
         if (dot) dot.frame = CGRectMake((WI_LEAD_PILL_W - 10.0) / 2.0, 11, 10, 10);
@@ -821,7 +834,7 @@ static UIView *WIBuildPillView(NSString *bid) {
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.clipsToBounds = YES;
-    WIApplyIconCorner(iv);             // v1.2.113：药丸/副岛图标圆角
+    WIApplyIconCorner(iv, "minimal");  // 副岛/minimal 图标圆角
     iv.tag = 101;
     [container addSubview:iv];
     WIRegisterIconSlot(bid, iv);
@@ -1228,7 +1241,7 @@ static void WILandEnsureWindow(void) {
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((WI_LAND_SIZE - 24.0) / 2.0, (WI_LAND_SIZE - 24.0) / 2.0, 24, 24)];
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.clipsToBounds = YES;
-    WIApplyIconCorner(iv);             // v1.2.113：横屏岛图标圆角（与药丸同比例）
+    WIApplyIconCorner(iv, "land");     // 横屏岛图标圆角（与药丸同比例）
     UIView *dot = [[UIView alloc] initWithFrame:CGRectMake((WI_LAND_SIZE - 10.0) / 2.0, (WI_LAND_SIZE - 10.0) / 2.0, 10, 10)];
     dot.backgroundColor = [UIColor systemBlueColor];
     dot.layer.cornerRadius = 5;
