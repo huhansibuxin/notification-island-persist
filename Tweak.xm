@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.119
+// NotificationIslandPersist v1.2.120
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.119"
+#define WI_VERSION @"1.2.120"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -616,13 +616,17 @@ static char kWITrailCountKey; // v1.2.91：trailing label -> 已渲染的计数�
 static const CGFloat WI_LEAD_PILL_W = 26.0;
 static const CGFloat WI_LEAD_ICON_W = 24.0;   // 段内图标边长（保持不缩）
 
-// ---------- v1.2.119：把内容往胶囊边缘"外溢"，吃掉框架那两条缝 ----------
+// ---------- v1.2.119/120：把内容往胶囊边缘"外溢/贴边"，吃掉框架那两条缝 ----------
 // 实测（v1.2.117 探针，window 坐标）：框架把 leading 容器放在距胶囊左缘 8pt、数字右缘距胶囊右缘 13.7pt，
 // 而且**改 outsets 只缩中间空档，这两条缝一点不变**（v1.2.118 实测 8 / 13.7 纹丝不动）。
 // 整条视图链 clipsToBounds 全为 0（内容视图到元素视图都不裁）⇒ 我们自己的子视图往外溢不会被切。
-// 做法：leading 容器不裁剪 + 图标左移，数字 label 右移。只动我们自己的视图，不碰框架布局。
-static const CGFloat WI_ICON_SHIFT_LEFT   = 7.0;   // 图标左移 7pt：胶囊左缝 9pt(8+1) → 约 2pt
-static const CGFloat WI_COUNT_SHIFT_RIGHT = 6.0;   // 数字右移 6pt：胶囊右缝 13.7pt → 约 7.7pt
+// 做法：只动我们自己的视图，不碰框架布局。
+//   · 图标：leading 容器不裁剪 + 图标 frame 左移（框架只动容器 frame，不动容器内子视图 ⇒ 稳定生效）。
+//   · 数字：v1.2.119 用 transform 右移**无效**——框架直接控制 trailing label 的 frame
+//     （我们设 x=26，实测它放 161.3）⇒ v1.2.120 改为「trailing 段宽 +6pt + 数字右对齐」：
+//     框架靠右摆放该段，右对齐的数字自然贴到段右缘，缝隙从 13.7 降到约 7.7。
+static const CGFloat WI_ICON_SHIFT_LEFT   = 4.0;   // v1.2.120：图标左移 4pt（119 用 7pt 太贴，老板实机"左边靠得太多了"）
+static const CGFloat WI_COUNT_SHIFT_RIGHT = 6.0;   // v1.2.120：trailing 段加宽 6pt + 右对齐，数字右移 6pt
 
 // 药丸态图标在 leading 容器内的位置（唯一来源，创建/复位统一走这里）
 static CGRect WIPillIconFrame(void) {
@@ -762,11 +766,7 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
             //（老板实锤"数字太大"），退出大窗时这里同步恢复药丸字体，防残留
             UIFont *pillFont = WIPillFont();
             if (tlb.font != pillFont) tlb.font = pillFont;
-            tlb.textAlignment = NSTextAlignmentLeft;
-            // v1.2.119：回药丸态补回右移（大窗转场会清掉）
-            if (fabs(tlb.transform.tx - WI_COUNT_SHIFT_RIGHT) > 0.1) {
-                tlb.transform = CGAffineTransformMakeTranslation(WI_COUNT_SHIFT_RIGHT, 0);
-            }
+            tlb.textAlignment = NSTextAlignmentRight;   // v1.2.120：回药丸态右对齐
         }
     }];
 }
@@ -783,7 +783,7 @@ static UIView *WIBuildCountView(NSString *bid) {
     lb.font = WIPillFont();
     lb.text = text;
     lb.tag = 99;
-    lb.textAlignment = NSTextAlignmentLeft;
+    lb.textAlignment = NSTextAlignmentRight;   // v1.2.120：右对齐（段加宽 6pt，数字贴段右缘）
     return lb;
 }
 
@@ -1526,7 +1526,10 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
     if (v == lead) return CGSizeMake(WI_LEAD_PILL_W, hh);
     if (v == (UIView *)trail) {            // 计数段：数字实际渲染宽（隐藏/无文本 = 0）
         if (trail.hidden || ![trail.text length]) return CGSizeMake(0.0, hh);
-        return CGSizeMake(WITrailWidthForText(trail.text), hh);
+        // v1.2.120：段宽 = 数字宽 + WI_COUNT_SHIFT_RIGHT，配合 label 右对齐 ⇒ 数字贴段右缘
+        // （v1.2.119 实锤：框架每帧重设 trailing label 的 frame，transform 右移无效；只有段宽+对齐
+        //   才能让数字真正右移，因为框架只重设 label frame、不重设段宽协商结果）
+        return CGSizeMake(WITrailWidthForText(trail.text) + WI_COUNT_SHIFT_RIGHT, hh);
     }
     return orig;
 }
@@ -1616,16 +1619,10 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
     // sizeThatFits 协商同源；大窗态(3)的落点/宽度由转场回调与 _updateLabel: 专门摆位
     //（贴时间行右缘），本 getter 不接管几何，免与它们互相覆盖。
     if (liveMode == 2) {
-        CGFloat tw = WITrailWidthForText(t);
+        // v1.2.120：label 宽与 sizeThatFits 协商值同源（数字宽 + 右移量），右对齐才有偏移空间
+        CGFloat tw = WITrailWidthForText(t) + WI_COUNT_SHIFT_RIGHT;
         CGRect f = lb.frame;
         if (fabs(f.size.width - tw) > 0.5) { f.size.width = tw; lb.frame = f; }
-        // v1.2.119：药丸态数字右移，吃掉框架 13.7pt 右缝。用 transform 不用 frame：
-        // 框架每次布局都会重设 frame，但不会清 transform ⇒ 偏移能稳定生效（本 getter 每帧调，做幂等判）
-        if (fabs(lb.transform.tx - WI_COUNT_SHIFT_RIGHT) > 0.1) {
-            lb.transform = CGAffineTransformMakeTranslation(WI_COUNT_SHIFT_RIGHT, 0);
-        }
-    } else if (liveMode == 3 && fabs(lb.transform.tx) > 0.1) {
-        lb.transform = CGAffineTransformIdentity;   // 大窗计数落点由转场回调单独摆，不能带药丸偏移
     }
     objc_setAssociatedObject(lb, &kWITrailCountKey, @(count), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return lb;
@@ -1654,7 +1651,7 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
     } else {
         UIFont *pf = WIPillFont();
         if (tlb.font != pf) tlb.font = pf;
-        tlb.textAlignment = NSTextAlignmentLeft;
+        tlb.textAlignment = NSTextAlignmentRight;   // v1.2.120：药丸态右对齐
         tlb.textColor = [UIColor whiteColor];
         tlb.alpha = 1.0;   // 药丸态恢复原生纯白
     }
