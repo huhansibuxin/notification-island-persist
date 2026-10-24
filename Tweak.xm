@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.110
+// NotificationIslandPersist v1.2.111
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.110"
+#define WI_VERSION @"1.2.111"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -1395,6 +1395,24 @@ static void WIUpdateLandscapeIsland(void) {
     if (mode != 2) return orig;
     UIView *lead = objc_getAssociatedObject(self, &kWILeadingKey);
     UILabel *trail = objc_getAssociatedObject(self, &kWITrailingKey);
+    // v1.2.111 一次性探针（只打第一次，之后只有一次 BOOL 判断）：老板实测 trim 从 0 改到 6
+    // 画面宽度一点没变 → 高度怀疑框架传进来的 forProvidedView 不是我们那两个视图（而是它自己
+    // 包的一层容器），于是下面两个 `v ==` 分支全不命中、永远返回 %orig（框架默认段宽≈一个数字+内边距）。
+    // 记 v 身份 + 框架默认返回值 + 我们两个视图的实际 frame，一次就能判定。
+    static BOOL sFitsProbeDone = NO;
+    if (!sFitsProbeDone && (lead || trail)) {   // 只对我们的元素采一次，别被别的元素先消耗掉
+        sFitsProbeDone = YES;
+        WILog(@"FITS probe v=%@ isLead=%d isTrail=%d orig=%.1fx%.1f leadW=%.1f trailW=%.1f trailSup=%@ supB=%@ sug=%.1fx%.1f",
+              NSStringFromClass([v class]),
+              (v == lead) ? 1 : 0,
+              (v == (UIView *)trail) ? 1 : 0,
+              orig.width, orig.height,
+              lead ? lead.frame.size.width : -1.0,
+              trail ? trail.frame.size.width : -1.0,
+              trail ? NSStringFromClass([trail.superview class]) : @"-",
+              (trail && trail.superview) ? NSStringFromCGSize(trail.superview.bounds.size) : @"-",
+              suggested.width, suggested.height);
+    }
     if (!lead && !trail) return orig;      // 非我们的元素：完全沿用框架默认实现
     CGFloat hh = (orig.height > 1.0) ? orig.height : WI_PILL_H;   // 高度返 0 框架无所适从
     if (v == lead) return CGSizeMake(WI_LEAD_PILL_W, hh);
