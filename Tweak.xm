@@ -652,7 +652,7 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
     // v1.2.112：图标圆角（老板定档加圆角，照灵动通知 NCBadgedIconView 的比例 边长×0.2237）
     iv.clipsToBounds = YES;
     iv.layer.cornerRadius = WI_ICON_CORNER_R;
-    iv.layer.cornerCurve = kCALayerCornerCurveContinuous;
+    iv.layer.cornerCurve = kCACornerCurveContinuous;
     iv.tag = 101;
     [container addSubview:iv];
     WIRegisterIconSlot(bid, iv);
@@ -880,7 +880,7 @@ static UIView *WIBuildPillView(NSString *bid) {
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.clipsToBounds = YES;
     iv.layer.cornerRadius = WI_ICON_CORNER_R;   // v1.2.112：与 leading 图标同款圆角
-    iv.layer.cornerCurve = kCALayerCornerCurveContinuous;
+    iv.layer.cornerCurve = kCACornerCurveContinuous;
     iv.tag = 101;
     [container addSubview:iv];
     WIRegisterIconSlot(bid, iv);
