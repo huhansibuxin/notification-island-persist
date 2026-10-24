@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.117
+// NotificationIslandPersist v1.2.118
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.117"
+#define WI_VERSION @"1.2.118"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -1282,18 +1282,33 @@ typedef NSDirectionalEdgeInsets (*WIOutsetsProbeFn)(id, SEL, long long, NSDirect
 static WIOutsetsProbeFn WIOrigOutsetsProbe = NULL;
 static BOOL WIOutsetsProbeDone = NO;
 
+// v1.2.118 实验值：leading / trailing 各往 0 收 20pt（预期胶囊宽 189 → ~149）
+// 依据 v1.2.117 实测公式：胶囊宽 = 基准宽 + |leading| + |trailing|（131.33+34+23.67=189 完全吻合）。
+// ⛔ 铁律（1.2.109 血案）：绝不 clamp 到 maximum —— maximum.leading = -141，orig -34 减 3 得 -37，
+//    `-37 > -141` 成立 → 会被夹成 -141（外扩 141pt）→ 元素被撑爆、内容全跑没。
+static const CGFloat WI_OUTSETS_TRIM = 20.0;
+
 static NSDirectionalEdgeInsets WIProbeOutsets(id self, SEL _cmd, long long mode,
                                               NSDirectionalEdgeInsets sug, NSDirectionalEdgeInsets mx) {
     NSDirectionalEdgeInsets r = WIOrigOutsetsProbe(self, _cmd, mode, sug, mx);
     static BOOL seen[8] = {NO};
+    NSDirectionalEdgeInsets out = r;
+    if (mode == 2) {                       // 只动药丸态；模式 0/1/3 原样（1 是副岛/minimal，先不碰）
+        CGFloat l = r.leading  + WI_OUTSETS_TRIM;
+        CGFloat t = r.trailing + WI_OUTSETS_TRIM;
+        if (l > 0.0) l = 0.0;              // 只往 0 收，不越过 0（正数=内缩，可能挤内容，未经实测不试）
+        if (t > 0.0) t = 0.0;
+        out.leading  = l;
+        out.trailing = t;
+    }
     if (mode >= 0 && mode < 8 && !seen[mode]) {
         seen[mode] = YES;
-        WILog(@"PROBE-OUTSETS mode=%lld ret(t=%.2f l=%.2f b=%.2f r=%.2f) sug(t=%.2f l=%.2f b=%.2f r=%.2f) max(t=%.2f l=%.2f b=%.2f r=%.2f)",
+        WILog(@"PROBE-OUTSETS mode=%lld ret(t=%.2f l=%.2f b=%.2f r=%.2f) -> out(l=%.2f r=%.2f) sug(l=%.2f r=%.2f) max(l=%.2f r=%.2f) trim=%.1f",
               mode, r.top, r.leading, r.bottom, r.trailing,
-              sug.top, sug.leading, sug.bottom, sug.trailing,
-              mx.top, mx.leading, mx.bottom, mx.trailing);
+              out.leading, out.trailing,
+              sug.leading, sug.trailing, mx.leading, mx.trailing, WI_OUTSETS_TRIM);
     }
-    return r;
+    return out;
 }
 
 static void WISetupOutsetsProbe(void) {
