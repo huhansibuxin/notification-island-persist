@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.123
+// NotificationIslandPersist v1.2.124
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,25 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.123"
+#define WI_VERSION @"1.2.124"
+
+// ---------- v1.2.124 全量优化总览（老板指令：探针全删 / 日志受门控 / 热路径精确命中 / 鲁棒性） ----------
+// ① 探针整体删除：v1.2.116~123 缝隙探针（PROBE-OUTSETS / PROBE-GEOM2 / WIProbeGeomNow /
+//    WISetupOutsetsProbe）使命完成即删；preferredEdgeOutsets... 不再被 hook，框架回落
+//    原生实现（123 起已是纯只读，删除行为零变化）。机理结论存档见下方"缝隙存档"注释块。
+// ② 日志门控：WILog 首行 gate（WIPrefLogging 默认关）——关时零格式化零落盘；关掉后
+//    全文件再无热路径打点（剩余 WILog 调用点全在事件路径：通知/注册/点击/转场）。
+// ③ 热路径精确命中（每帧/每秒几十次被框架调的只有 4 处，其余全是事件点）：
+//    · trailingView getter      —— 计数+显隐都没变 → 缓存键命中直接 return（v1.2.91）
+//    · sizeThatFitsSize:...     —— mode!=2 提前 return，连 associated object 都省（v1.2.97）
+//    · minimalView getter       —— WIBidOf + 登记表读，轻
+//    · WILiveMode               —— SEL 解析一次 + respondsToSelector 结论类级缓存（124 新增）
+//    · WITrailWidthForText      —— 单键缓存 → 11 槽无锁小表（124 新增）：计数文本空间只有
+//      '0'-'9'+'●'，旧单键在两个 bid 交替时抖动 ⇒ 每帧重测 Core Text；新表按字符寻址，
+//      多位数（10+）回落实时测量不污染表。良性竞态（同字符同值）无需加锁。
+// ④ 鲁棒性：全部自维护状态容器统一一把 pthread 锁（WIStateLock/WIStateUnlock）——根因是
+//    v1.2.19/40 实锤的跨线程字典读写安全模式（写方在通知线程、读方在布局线程）。
+//    铁律：锁只包容器读写；持锁禁止调用会再取锁的函数（已逐点审计）；遍历一律快照后锁外处理。
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -231,6 +249,18 @@ static BOOL WIActivateNativeNotification(NSString *bid) {
 // ---------- 全局状态（per-App） ----------
 static char kWIOursKey;   // 标记"我们创建的元素" + 存 bundleID
 
+// v1.2.124 鲁棒性：全部自维护状态容器统一一把 pthread 锁。
+// 根因（v1.2.19/40 实锤的安全模式）：这些容器的写方散在通知线程（BBServer/NC hook，
+// 线程不受控）与主线程，读方在框架布局线程（leadingView/trailingView/minimalView
+// getter 每帧跑）——裸 NSMutableDictionary 跨线程读写 = 偶发 SIGSEGV/SIGBUS 安全模式。
+// v1.2.40 当时只修了 setLayoutMode 一处，其余 getter/注册/清理/图标链路全是裸访问。
+// 本版统一收口。铁律：锁只包"容器读写"本身；持锁期间禁止调用任何会再取锁的
+// 函数（已逐点审计：锁内只允许 NSString/UIView/associated-object/objc_msgSend，
+// 以及会自行取锁的下层函数一律在锁外调用）。
+static pthread_mutex_t WIStateMx = PTHREAD_MUTEX_INITIALIZER;
+static void WIStateLock(void)   { pthread_mutex_lock(&WIStateMx); }
+static void WIStateUnlock(void) { pthread_mutex_unlock(&WIStateMx); }
+
 static id WIApertureVC = nil;                                          // SBSystemApertureViewController
 static NSMutableDictionary<NSString *, id> *WIElements = nil;          // bid -> element
 static NSMutableDictionary<NSString *, id> *WIAssertions = nil;        // bid -> assertion
@@ -275,10 +305,16 @@ static long long WILiveMode(id provider) {
     // 惰性赋值存在良性竞态（多线程同时算出的 SEL 恒相同），无需加锁。
     static SEL sel = NULL;
     if (!sel) sel = NSSelectorFromString(@"layoutMode");
-    if ([provider respondsToSelector:sel]) {
-        return ((long long (*)(id, SEL))objc_msgSend)(provider, sel);
+    // v1.2.124 精确命中：respondsToSelector 的结论按类缓存。provider 恒为同一框架类
+    // （SBPrototypeAdvancedActivityElementViewProvider，dump 实锤 layoutMode 存在），
+    // 首查确认后直调——省掉 trailingView getter 每帧的哈希查找。良性竞态（结论恒同）。
+    // 首查没有该方法的实例仍返回 -99 且不置位（下次继续查），语义与原版一致。
+    static BOOL sHasLayoutMode = NO;
+    if (!sHasLayoutMode) {
+        if (![provider respondsToSelector:sel]) return -99; // 框架没给 → 按隐藏态处理，绝不误显示
+        sHasLayoutMode = YES;
     }
-    return -99; // 框架没给 → 按隐藏态处理，绝不误显示
+    return ((long long (*)(id, SEL))objc_msgSend)(provider, sel);
 }
 
 // ---------- 安全调用小工具（v1.2.2 重写） ----------
@@ -399,7 +435,8 @@ static void WILaunchApp(NSString *bid) {
 // 本版：主线程只读缓存；取图标全部在后台并发队列；带参私有方法全部经 WICallArg1 验签调用。
 static UIImage *WIIconForBID(NSString *bid) {
     if (!bid || [bid isEqualToString:@"unknown"]) return nil;
-    return WIIconCache[bid];   // 主线程只读缓存，绝不现场取（v1.2.1 教训）
+    WIStateLock(); UIImage *cachedIcon = WIIconCache[bid]; WIStateUnlock();   // v1.2.124：状态锁（布局线程也会读）
+    return cachedIcon;   // 只读缓存，绝不现场取（v1.2.1 教训）
 }
 
 // 图标视图槽位登记：bid -> [UIImageView]，后台取到图标后主线程统一刷新
@@ -414,9 +451,11 @@ static NSMutableDictionary<NSString *, NSString *> *WILastSender = nil;  // v1.2
 // 把某个 UIImageView 登记到 bid 的槽位（主线程调用）
 static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
     if (!bid || !iv) return;
+    WIStateLock();   // v1.2.124：状态锁（WIBuildPillView 在布局线程调本函数）
     NSMutableArray *arr = WIIconSlots[bid];
     if (!arr) { arr = [NSMutableArray array]; WIIconSlots[bid] = arr; }
     if (![arr containsObject:iv]) [arr addObject:iv];
+    WIStateUnlock();
 }
 
 // 单次同步取图标（只在后台并发队列调用）。v1.2.5 按运行时 dump 全部重核：
@@ -575,26 +614,39 @@ static UIImage *WIFetchIconSync(NSString *bid) {
 // 异步预取入口（主线程调用，幂等）：后台取图标 → 主线程写缓存 + 刷新已存在的图标槽位
 static void WIFetchIconAsync(NSString *bid) {
     if (!bid || [bid isEqualToString:@"unknown"]) return;
-    if (WIIconCache[bid] || [WIFetching containsObject:bid]) return;
-    // v1.2.24：失败过的 bid 不再重试（失败通常=全路径取不到，重试纯属烧 CPU；
-    // 药丸有蓝点占位兜底，不影响显示）
-    if ([WIFailedBIDs containsObject:bid]) return;
-    [WIFetching addObject:bid];
+    // v1.2.124：入口三连判定（缓存已有/在递/失败过）合并收进一次状态锁——本函数会被
+    // 通知线程（NC hook）与主线程同时调，裸读三个容器 = 跨线程隐患；合并后语义不变
+    // （v1.2.24：失败过的 bid 不再重试，重试纯属烧 CPU，药丸有蓝点兜底）
+    BOOL wiSkipFetch = NO;
+    WIStateLock();
+    if (WIIconCache[bid] || [WIFetching containsObject:bid] || [WIFailedBIDs containsObject:bid]) wiSkipFetch = YES;
+    else [WIFetching addObject:bid];
+    WIStateUnlock();
+    if (wiSkipFetch) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         UIImage *img = WIFetchIconSync(bid);
         dispatch_async(dispatch_get_main_queue(), ^{
+            // v1.2.124：回写收进状态锁；槽位数组**快照 copy** 后锁外刷图——原代码锁外
+            // 直接遍历 WIIconSlots[bid]，若同时有人 removeObjectForKey（清理路径）=
+            // 遍历中变异崩溃。每条 return 路径都确保先解锁。
+            NSMutableArray *arr = nil;
+            WIStateLock();
             [WIFetching removeObject:bid];
             if (![img isKindOfClass:[UIImage class]]) {
                 if (![WIFailedBIDs containsObject:bid]) {
                     [WIFailedBIDs addObject:bid];
+                    WIStateUnlock();
                     WILog(@"ICON FAILED all paths bid=%@", bid);
+                } else {
+                    WIStateUnlock();
                 }
                 return;
             }
             WIIconCache[bid] = img;
+            arr = [WIIconSlots[bid] copy];
+            WIStateUnlock();
             WILog(@"ICON ok (async) bid=%@", bid);
             // 刷新已存在的图标槽位（药丸/leading 里的 UIImageView），顺带隐藏蓝点占位
-            NSMutableArray *arr = WIIconSlots[bid];
             for (UIImageView *iv in arr) {
                 if (![iv isKindOfClass:[UIImageView class]]) continue;
                 iv.image = img;
@@ -668,7 +720,8 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
     UILabel *msgLb = [[UILabel alloc] initWithFrame:CGRectMake(33, 56, 315, 50)];
     msgLb.textColor = [UIColor whiteColor];
     msgLb.font = [UIFont systemFontOfSize:15];
-    msgLb.text = WILastMsg[bid] ?: @"";
+    WIStateLock(); NSString *initMsg = WILastMsg[bid]; WIStateUnlock();   // v1.2.124：状态锁（本函数在布局线程）
+    msgLb.text = initMsg ?: @"";
     msgLb.lineBreakMode = NSLineBreakByTruncatingTail;
     msgLb.numberOfLines = 2;
     msgLb.hidden = YES;
@@ -721,15 +774,25 @@ static UIFont *WIPillFont(void) {
 }
 // v1.2.91 CPU：本函数在布局热路径（trailingView getter + sizeThatFits）每帧可能被调，
 // 文本没变就不重复做 Core Text 测量（v1.2.40"没变不动"纪律的延伸）
+// v1.2.124 精确命中：单键缓存 → 11 槽无锁小表。计数文本的空间极小（'0'-'9' + '●'
+// 共 11 种形态），旧版单键在两个 bid（xin/qy）交替、或 getter 与 sizeThatFits
+// 交替传不同文本时会**抖动**（thrash）⇒ 每帧重测一次 Core Text。新表按字符内容
+// 寻址，命中即返回；多位数（计数 10+）回落实时测量、不污染表。
+// 良性竞态同 WILiveMode SEL 缓存：两线程同时测同一字符得同值，无需加锁（arm64
+// 对齐 8 字节 CGFloat 写入为单指令；sW[idx]>0 判定填充完成，下限 8.0 保证不误判未填）。
 static CGFloat WITrailWidthForText(NSString *text) {
     if (![text length]) return 0.0;
-    static NSString *sLast = nil;
-    static CGFloat sLastW = 0.0;
-    if (sLast && [sLast isEqualToString:text]) return sLastW;
+    NSInteger idx = -1;
+    if ([text length] == 1) {
+        unichar ch = [text characterAtIndex:0];
+        if (ch >= '0' && ch <= '9') idx = (NSInteger)(ch - '0');
+        else if (ch == 0x25CF) idx = 10;          // '●'（WIBuildCountView 的 unknown 占位）
+    }
+    static CGFloat sW[11] = {0,0,0,0,0,0,0,0,0,0,0};   // 编译期初始化，运行时零成本
+    if (idx >= 0 && sW[idx] > 0.0) return sW[idx];
     CGFloat w = ceil([text sizeWithAttributes:@{NSFontAttributeName: WIPillFont()}].width);
     if (w < 8.0) w = 8.0;                     // 下限：单个数字/● 也要有可读宽度
-    sLast = [text copy];
-    sLastW = w;
+    if (idx >= 0) sW[idx] = w;
     return w;
 }
 
@@ -789,7 +852,7 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
 
 // trailing：未读计数（v1.2.91 老板定版 B：宽 = 数字实际渲染宽，一位数比原固定 20 更窄）
 static UIView *WIBuildCountView(NSString *bid) {
-    NSInteger count = [WICounts[bid] integerValue];
+    WIStateLock(); NSInteger count = [WICounts[bid] integerValue]; WIStateUnlock();   // v1.2.124：状态锁
     if (count < 1) count = 1;
     NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
     CGFloat w = WITrailWidthForText(text);
@@ -805,11 +868,15 @@ static UIView *WIBuildCountView(NSString *bid) {
 
 // minimal：图标+计数一体（协议占位，框架从不询问尺寸，见 WIBuildPillView 说明）
 static UIView *WIBuildPillView(NSString *bid) {
+    // v1.2.124：构建期的两个字典读收进一次状态锁（本函数在布局线程被 minimal getter 调）
+    WIStateLock();
     NSInteger count = [WICounts[bid] integerValue];
+    NSInteger lastMode = [WILastMode[bid] integerValue];
+    WIStateUnlock();
     if (count < 1) count = 1;
     NSString *text = ([bid isEqualToString:@"unknown"]) ? @"●" : [NSString stringWithFormat:@"%ld", (long)count];
     // v1.2.41：主岛当且仅当 mode==2（日志实锤：注册后初始呈现是 mode=1，0/1/-1 全是副岛/隐藏）
-    BOOL showCnt = WIPrefShowCount && ([WILastMode[bid] integerValue] == 2);
+    BOOL showCnt = WIPrefShowCount && (lastMode == 2);
     // ⭐ v1.2.91：本视图是【协议占位】——v1.2.90 日志实锤框架布局只询问 leading/trailing 两段，
     // minimal 零次命中 → 屏幕上那层黑药丸不是它画的，它的宽度也上不了屏。因此：
     //   · 不再做 v1.2.87 的"内容自适应宽度"（算出来也没人用，纯空转，已整体删除）；
@@ -864,14 +931,17 @@ static UIView *WIBuildPillView(NSString *bid) {
 // trailing label 挂在 leading 容器的 superview（sup）下、tag=99。
 // ⚠️ 枚举直接子视图、禁用 viewWithTag:（递归会命中 minimal 容器内的同名 label，v1.2.117 实锤）。
 static void WIUpdatePill(NSString *bid) {
+    // v1.2.124：三个字典读一次取锁（锁内无函数调用，无嵌套）
+    WIStateLock();
     NSInteger c = [WICounts[bid] integerValue];
-    NSString *t = [NSString stringWithFormat:@"%ld", (long)c];
     UIView *v = WIPillViews[bid];              // minimal 占位（不上屏，保持一致性）
+    UIView *lead = WILeadViews[bid];
+    WIStateUnlock();
+    NSString *t = [NSString stringWithFormat:@"%ld", (long)c];
     if (v) {
         UILabel *lb = (UILabel *)[v viewWithTag:99];
         if (lb && ![lb.text isEqualToString:t]) lb.text = t;
     }
-    UIView *lead = WILeadViews[bid];
     UIView *sup = lead.superview;
     if (!sup) return;
     UILabel *tlb = nil;
@@ -917,22 +987,26 @@ static void WIRegisterPill(NSString *bid) {
         @try {
             if (!WIGateOpen) return;   // v1.2.91 非 iOS16 零动作（双保险）
             if (!WIApertureVC) { WILog(@"WIRegister: no aperture VC, abort"); return; }
-            if (WIAssertions[bid]) {
+            WIStateLock(); BOOL wiHasAssertion = (WIAssertions[bid] != nil); WIStateUnlock();   // v1.2.124：状态锁
+            if (wiHasAssertion) {
                 // v1.2.46：死元素检测——用户划掉药丸后框架走自己的通道拆元素（不走我们能
                 // 观察到的 assertion invalidate，ASSERT-INVALIDATED 全天零条实锤），表里
                 // 残留死 assertion → 旧版直接跳过 → 划掉后永不常驻（老板实锤 bug，要打开
                 // 一次 App 才恢复）。判定标志：我们建的药丸视图已脱离视图树（window==nil）
                 // = 元素已死。此时先 WIInvalidatePill 走框架正式作废通道（框架账本一致——
                 // v1.2.45 裸清表在 purge 期 retain 已释放对象实锤 SIGBUS），然后落下去重新注册。
-                UIView *old = WIPillViews[bid];
+                WIStateLock(); UIView *old = WIPillViews[bid]; WIStateUnlock();   // v1.2.124：状态锁
                 if (old && old.window == nil) {
                     // v1.2.49：与通知入口同款计数保留判定（0/-1=框架压制拆的，延续计数；
                     // 可见态消失=用户划掉，从 1 重计）
+                    // v1.2.124： lm 与 savedCount 同一锁内读（分两次读，中间状态可能变）
+                    WIStateLock();
                     long long lm = WILastMode[bid] ? [WILastMode[bid] longLongValue] : 99;
                     NSNumber *savedCount = (lm == 0 || lm == -1) ? WICounts[bid] : nil;
+                    WIStateUnlock();
                     WILog(@"STALE-DEAD pill bid=%@ (view detached, lastMode=%lld), re-register", bid, lm);
                     WIInvalidatePill(bid);
-                    if (savedCount) WICounts[bid] = savedCount;
+                    if (savedCount) { WIStateLock(); WICounts[bid] = savedCount; WIStateUnlock(); }   // v1.2.124：状态锁
                 } else {
                     WIUpdatePill(bid);
                     return;
@@ -962,11 +1036,15 @@ static void WIRegisterPill(NSString *bid) {
             @catch (id e) { WILog(@"registerElement exception: %@", e); }
 
             if (assertion) {
+                // v1.2.124：三个容器写一次取锁；日志参数先快照，WILog 在锁外调
+                WIStateLock();
                 WIElements[bid] = el;
                 WIAssertions[bid] = assertion;
+                NSNumber *regCount = WICounts[bid];
+                WIStateUnlock();
                 // 视图不在此预建：由 minimalView hook 统一创建并存 WIPillViews[bid]
                 WILog(@"REGISTERED pill bid=%@ count=%@ assertionClass=%@",
-                      bid, WICounts[bid], NSStringFromClass([assertion class]));
+                      bid, regCount, NSStringFromClass([assertion class]));
                 WIUpdateLandscapeIsland();   // v1.2.75：此刻若已在横屏，立即补上横屏副岛
             } else {
                 WILog(@"registerElement returned nil for bid=%@", bid);
@@ -990,11 +1068,20 @@ static void WIRegisterWhenReady(NSString *bid, int retries) {
 static void WIFlushPendingPills(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!WISBReady) return;
+        // v1.2.124：持锁快照待注册 bid，解锁后逐个注册——WIRegisterPill 内部会取锁且会改
+        // 这些容器，原代码"遍历中调注册"= 遍历中变异崩溃隐患；快照模式一并根治
+        NSMutableArray *wiPending = nil;
+        WIStateLock();
         for (NSString *bid in WICounts) {
             if ([WICounts[bid] integerValue] >= 1 && !WIAssertions[bid]) {
-                WILog(@"FLUSH on alert-collapse bid=%@", bid);
-                WIRegisterPill(bid);
+                if (!wiPending) wiPending = [NSMutableArray array];
+                [wiPending addObject:bid];
             }
+        }
+        WIStateUnlock();
+        for (NSString *bid in wiPending) {
+            WILog(@"FLUSH on alert-collapse bid=%@", bid);
+            WIRegisterPill(bid);
         }
     });
 }
@@ -1006,6 +1093,8 @@ static void WIFlushPendingPills(void) {
 // v1.2.45：状态清理（不碰框架 assertion）——用户划掉/元素死亡场景共用。
 // 划掉=已处理，WICounts 一并清，下次通知从 1 重新累计。
 static void WICleanupPillState(NSString *bid) {
+    // v1.2.124：整段清理收进一次状态锁（锁内无函数调用；WILog 与后续 dispatch 在锁外）
+    WIStateLock();
     [WIAssertions removeObjectForKey:bid];
     [WIElements removeObjectForKey:bid];
     [WIPillViews removeObjectForKey:bid];
@@ -1016,6 +1105,7 @@ static void WICleanupPillState(NSString *bid) {
     // 下岛一次泄漏一组视图（药丸图标 + leading 图标 + 横屏图标），且后台取图回调到位后还会
     // 给已下屏的视图刷图（纯无用功）。视图本体由 superview 释放链自然回收。
     [WIIconSlots removeObjectForKey:bid];
+    WIStateUnlock();
     WILog(@"CLEANED pill bid=%@", bid);
     // v1.2.75：下岛/划掉/打开 App 同步收横屏岛（下岛语义与竖屏一致）——异步重排，
     // 避免在本函数（invalidate 同步路径）里重入 pick 下一个 bid
@@ -1028,7 +1118,7 @@ static void WICleanupPillState(NSString *bid) {
 
 static void WIInvalidatePill(NSString *bid) {
     void (^work)(void) = ^{
-        id assertion = WIAssertions[bid];
+        WIStateLock(); id assertion = WIAssertions[bid]; WIStateUnlock();   // v1.2.124：状态锁
         if (!assertion) return;
         SEL invSel = NSSelectorFromString(@"invalidateWithReason:layoutModeChangeReason:");
         if ([assertion respondsToSelector:invSel]) {
@@ -1216,7 +1306,7 @@ static void WILandPlaceWindow(void) {
 static NSString *WILandPickBid(void) {
     NSString *best = nil; NSDate *bestT = nil;
     for (NSString *b in WIAssertions) {
-        NSDate *t = WILastMsgTime[b];
+        WIStateLock(); NSDate *t = WILastMsgTime[b]; WIStateUnlock();   // v1.2.124：状态锁
         if (!bestT || (t && [t compare:bestT] == NSOrderedDescending)) { best = b; bestT = t; }
     }
     if (!best && [WIAssertions count]) best = [[WIAssertions allKeys] firstObject];
@@ -1303,14 +1393,15 @@ static void WIUpdateLandscapeIsland(void) {
         WILandPlaceWindow();                 // 闭环定位 + 胶囊方向（含宿主翻转补偿）
         // 图标：只读缓存（主线程零 IO）；换 bid 时把旧槽位摘掉，防止别的 App 图标刷到本视图
         if (WILandSlotBid && ![WILandSlotBid isEqualToString:bid]) {
-            [WIIconSlots[WILandSlotBid] removeObject:WILandIconView];
+            WIStateLock(); [WIIconSlots[WILandSlotBid] removeObject:WILandIconView]; WIStateUnlock();   // v1.2.124：状态锁
             WILandSlotBid = nil;
         }
-        if (![WIIconSlots[bid] containsObject:WILandIconView]) {
+        WIStateLock(); BOOL wiHasLandSlot = [WIIconSlots[bid] containsObject:WILandIconView]; WIStateUnlock();   // v1.2.124：状态锁
+        if (!wiHasLandSlot) {
             WIRegisterIconSlot(bid, WILandIconView);
             WILandSlotBid = bid;
         }
-        UIImage *img = WIIconCache[bid];
+        WIStateLock(); UIImage *img = WIIconCache[bid]; WIStateUnlock();   // v1.2.124：状态锁
         WILandIconView.image = img;
         WILandDotView.hidden = (img != nil);
         if (!img) WIFetchIconAsync(bid);   // 幂等；到位后经槽位自动刷图并隐藏蓝点
@@ -1323,113 +1414,16 @@ static void WIUpdateLandscapeIsland(void) {
 // bulletin 路取 bid 走 bulletin.sectionID（见 BBServer hook）。
 
 // =====================================================================
-// v1.2.116 只读探针：药丸两侧缝隙到底由哪个值决定（不改任何行为）
-// ---------------------------------------------------------------------
-// 背景：药丸里"图标→胶囊左缘""数字→胶囊右缘"两侧都有空隙，而我们的内容本身已贴边
-// （图标 frame=(1,4,24,24) 段宽 26；数字 label 左对齐、段宽=数字实测宽）⇒ 空隙是框架给的。
-// 要动哪个值必须先知道真实数据，本探针只记录三样东西，返回值和行为一律原样：
-//   ① preferredEdgeOutsets... 的 ret / suggested / maximum 三组真值（每个 mode 只记一次）
-//   ② 药丸态下 leading / trailing 的实际 frame，以及两者父视图宽度 → 直接算出左缝隙/中间间距/右缝隙
-//   ③ 父视图向上 4 层的 class / frame / bounds / cornerRadius（看胶囊是哪一层、多宽）
-// 用法：装好 → 来一条通知 → 药丸出现 → 拉日志 grep PROBE-
-// =====================================================================
-typedef NSDirectionalEdgeInsets (*WIOutsetsProbeFn)(id, SEL, long long, NSDirectionalEdgeInsets, NSDirectionalEdgeInsets);
-static WIOutsetsProbeFn WIOrigOutsetsProbe = NULL;
-static BOOL WIOutsetsProbeDone = NO;
-
-// v1.2.121 曾试"只收 trailing 13.7"，**实锤失败并已回退**：xin 胶囊只窄 4pt、qy 一点没窄
-//（框架对 outsets 修改部分采纳，完全不可预测），且 xin/qy 两种胶囊宽下 label 右缘距胶囊
-// 右缘都恒 13.7 ⇒ 13.7 是框架给 trailing label 的固定右 inset，与胶囊宽无关，outsets 碰不到它。
-// v1.2.122 又试 setFrame: 拦截（我们赋值路径能拦，但框架摆放路径不走 UIView setFrame:），
-// 且该子类还引发大窗数字回归 ⇒ v1.2.123 老板定档：右边保持系统默认，全部放弃。
-// 本 hook 从此纯只读记录（mission 完成后的低成本观测，trim 恒 0）。
-static const CGFloat WI_OUTSETS_TRIM = 0.0;
-
-static NSDirectionalEdgeInsets WIProbeOutsets(id self, SEL _cmd, long long mode,
-                                              NSDirectionalEdgeInsets sug, NSDirectionalEdgeInsets mx) {
-    NSDirectionalEdgeInsets r = WIOrigOutsetsProbe(self, _cmd, mode, sug, mx);
-    static BOOL seen[8] = {NO};
-    if (mode >= 0 && mode < 8 && !seen[mode]) {
-        seen[mode] = YES;
-        WILog(@"PROBE-OUTSETS mode=%lld ret(l=%.2f r=%.2f) sug(l=%.2f r=%.2f) max(l=%.2f r=%.2f) trim=%.1f",
-              mode, r.leading, r.trailing, sug.leading, sug.trailing, mx.leading, mx.trailing, WI_OUTSETS_TRIM);
-    }
-    return r;   // v1.2.122：outsets 路线已回退（121 实锤不可预测），本 hook 只读记录
-}
-
-static void WISetupOutsetsProbe(void) {
-    if (WIOutsetsProbeDone) return;
-    Class c = NSClassFromString(@"SBPrototypeAdvancedActivityElementViewProvider");
-    if (!c) return;
-    Method m5 = class_getInstanceMethod(c, NSSelectorFromString(@"preferredEdgeOutsetsForLayoutMode:suggestedOutsets:maximumOutsets:forTargetWithOverrider:isDefaultValue:"));
-    if (m5) {
-        WILog(@"PROBE-OUTSETS 5arg-exists enc=%s", method_getTypeEncoding(m5));
-    } else {
-        WILog(@"PROBE-OUTSETS 5arg-missing");
-    }
-    Method m = class_getInstanceMethod(c, NSSelectorFromString(@"preferredEdgeOutsetsForLayoutMode:suggestedOutsets:maximumOutsets:"));
-    if (!m) { WILog(@"PROBE-OUTSETS 3arg-missing"); return; }
-    WIOrigOutsetsProbe = (WIOutsetsProbeFn)method_setImplementation(m, (IMP)WIProbeOutsets);
-    WIOutsetsProbeDone = (WIOrigOutsetsProbe != NULL);
-    WILog(@"PROBE-OUTSETS 3arg-hook=%d", WIOutsetsProbeDone ? 1 : 0);
-}
-
-// 药丸态几何快照（主线程；每个 bid 只抓一次，避免日志爆炸）
-static void WIProbeGeomNow(NSString *why, NSString *bid) {
-    if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{ WIProbeGeomNow(why, bid); });
-        return;
-    }
-    UIView *lead = bid ? WILeadViews[bid] : nil;
-    if (!lead) { for (NSString *k in WILeadViews) { lead = WILeadViews[k]; if (lead) break; } }
-    if (!lead) { WILog(@"PROBE-GEOM %@ no-lead", why); return; }
-    UIView *sup = lead.superview;
-    if (!sup) { WILog(@"PROBE-GEOM %@ no-super", why); return; }
-    // v1.2.117：v1.2.116 的 trail 用 viewWithTag:99 抓到了 minimal 里的同名 label（撞车），
-    // 这一版改成「枚举父视图全部子视图 + 全部换到 window 坐标」，不再靠猜 tag。
-    UIView *pill = bid ? WIPillViews[bid] : nil;
-    // 找胶囊内容视图（带圆角那一层）
-    UIView *caps = sup;
-    for (int i = 0; i < 6 && caps; i++) {
-        if (caps.layer.cornerRadius > 0.5) break;
-        caps = caps.superview;
-    }
-    CGRect leadWin = [lead convertRect:lead.bounds toView:nil];
-    CGRect supWin  = [sup convertRect:sup.bounds toView:nil];
-    CGRect capsWin = caps ? [caps convertRect:caps.bounds toView:nil] : CGRectZero;
-    WILog(@"PROBE-GEOM2 %@ supW=%.1f capsW=%.1f | leadWin=(%.1f,%.1f,%.1f,%.1f) supWin=(%.1f,%.1f,%.1f,%.1f) capsWin=(%.1f,%.1f,%.1f,%.1f) | gapLeftToCaps=%.1f caps=%@ cr=%.1f",
-          why, sup.bounds.size.width, caps ? caps.bounds.size.width : -1.0,
-          leadWin.origin.x, leadWin.origin.y, leadWin.size.width, leadWin.size.height,
-          supWin.origin.x, supWin.origin.y, supWin.size.width, supWin.size.height,
-          capsWin.origin.x, capsWin.origin.y, capsWin.size.width, capsWin.size.height,
-          caps ? (leadWin.origin.x - capsWin.origin.x) : -1.0,
-          caps ? NSStringFromClass([caps class]) : @"-", caps ? caps.layer.cornerRadius : -1.0);
-    // 父视图的全部子视图（class / tag / 局部 frame / window frame）
-    for (UIView *sv in sup.subviews) {
-        CGRect r = [sv convertRect:sv.bounds toView:nil];
-        WILog(@"PROBE-GEOM2 sub %@ tag=%ld frame=(%.1f,%.1f,%.1f,%.1f) win=(%.1f,%.1f,%.1f,%.1f) rightGapToCaps=%.1f",
-              NSStringFromClass([sv class]), (long)sv.tag,
-              sv.frame.origin.x, sv.frame.origin.y, sv.frame.size.width, sv.frame.size.height,
-              r.origin.x, r.origin.y, r.size.width, r.size.height,
-              caps ? (CGRectGetMaxX(capsWin) - CGRectGetMaxX(r)) : -1.0);
-    }
-    if (pill) {
-        CGRect pw = [pill convertRect:pill.bounds toView:nil];
-        WILog(@"PROBE-GEOM2 minimal frame=(%.1f,%.1f,%.1f,%.1f) win=(%.1f,%.1f,%.1f,%.1f) sup=%@",
-              pill.frame.origin.x, pill.frame.origin.y, pill.frame.size.width, pill.frame.size.height,
-              pw.origin.x, pw.origin.y, pw.size.width, pw.size.height,
-              NSStringFromClass([pill.superview class]));
-    }
-    UIView *p = sup;
-    for (int i = 0; i < 4 && p; i++) {
-        WILog(@"PROBE-GEOM2 up%d %@ frame=(%.1f,%.1f,%.1f,%.1f) bounds=(0,0,%.1f,%.1f) cr=%.1f clips=%d",
-              i, NSStringFromClass([p class]),
-              p.frame.origin.x, p.frame.origin.y, p.frame.size.width, p.frame.size.height,
-              p.bounds.size.width, p.bounds.size.height,
-              p.layer.cornerRadius, p.clipsToBounds ? 1 : 0);
-        p = p.superview;
-    }
-}
+// ---------- 药丸两侧缝隙：机理存档（v1.2.116~123 八轮探针实测定论，勿再踩） ----------
+// 右侧 13.7pt：框架给 trailing label 的**固定右 inset**，与胶囊宽无关（xin 胶囊 185 /
+// qy 胶囊 189 两种宽度下 rightGap 恒 13.7 实锤）。八轮尝试全部证伪：transform（119）/
+// 段宽+6（120，胶囊宽纹丝不动）/outsets 收紧（121，xin 只窄 4/qy 没动，框架部分采纳
+// 不可预测）/setFrame: 拦截（122，我们赋值路径能拦但框架摆放路径不走 UIView setFrame:，
+// 且该子类还引发大窗数字钉中间的回归）。v1.2.123 老板定档：右边保持系统默认，全部放弃。
+// 左侧：框架只重设**容器** frame、不动容器内子视图 ⇒ 图标在 leading 容器内偏移
+// （WIPillIconFrame 的 WI_ICON_SHIFT_LEFT）是唯一活下来的缝隙手段。
+// 本版（124）探针整体删除——使命完成；preferredEdgeOutsets... 不再被 hook，
+// 框架自动回落原生实现（v1.2.123 起该 hook 已是纯只读，删除行为零变化）。
 
 // =====================================================================
 // Hook 原生原型 activity 元素类（v1.0.4 实测命中路径）
@@ -1449,8 +1443,11 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
     if (!bid) return;   // 非我们注册的实例（框架自建 provider）：一律不介入
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
+            // v1.2.124：读改写一次取锁（本块在主线程，但布局线程的 getter 会读 WILastMode）
+            WIStateLock();
             NSNumber *old = WILastMode[bid];
             WILastMode[bid] = @(mode);
+            WIStateUnlock();
             if (!old || [old longLongValue] != mode) {
                 // v1.2.59 模式门禁（双岛长按乱根因修复）：只有"进大窗(3)"和"从大窗退出"才动
                 // 视图；mode 0/1/-1 且此前不在大窗 = 框架正常调度/压制（双岛时另一方被压是常态），
@@ -1461,8 +1458,10 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
                 BOOL wasExp = (old && [old longLongValue] == 3);
                 BOOL exp = (mode == 3);
                 if (mode == 1 || mode == 2) WIUpdatePillForMode(bid, mode);
+                WIStateLock();   // v1.2.124：两个登记表读一次取锁
                 UIView *lead = WILeadViews[bid];
                 UIView *pill = WIPillViews[bid];
+                WIStateUnlock();
                 if (exp) {
                     // 进大窗：填最新内容 + minimalView 药丸视图藏起（防双图标第二来源）
                     if (pill) pill.hidden = YES;
@@ -1474,18 +1473,21 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
                             if (dot) dot.frame = CGRectMake(40, 15, 10, 10);
                             UILabel *senderLb = (UILabel *)[lead viewWithTag:105];
                             if (senderLb) {
-                                NSString *sn = WILastSender[bid] ?: @"";
+                                WIStateLock(); NSString *sn = WILastSender[bid]; WIStateUnlock();   // v1.2.124：状态锁
+                                sn = sn ?: @"";
                                 if (![senderLb.text isEqualToString:sn]) senderLb.text = sn;
                                 senderLb.hidden = NO;
                             }
                             UILabel *timeLb = (UILabel *)[lead viewWithTag:104];
                             if (timeLb) {
-                                timeLb.text = WITimeString(WILastMsgTime[bid]);
+                                WIStateLock(); NSDate *snapTime = WILastMsgTime[bid]; WIStateUnlock();   // v1.2.124：状态锁
+                                timeLb.text = WITimeString(snapTime);
                                 timeLb.hidden = NO;
                             }
                             UILabel *msgLb = (UILabel *)[lead viewWithTag:103];
                             if (msgLb) {
-                                NSString *t = WILastMsg[bid] ?: @"";
+                                WIStateLock(); NSString *t = WILastMsg[bid]; WIStateUnlock();   // v1.2.124：状态锁
+                                t = t ?: @"";
                                 if (![msgLb.text isEqualToString:t]) msgLb.text = t;
                                 msgLb.hidden = NO;
                             }
@@ -1515,16 +1517,8 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
             if (mode == 2 && reason == 1) {
                 WILog(@"NATIVE-EL pill UP bid=%@", bid);
                 WIFlushPendingPills();   // alert 收起/元素回归 → 待注册的常驻立刻上屏
-                // v1.2.116 探针：药丸上屏后 0.8s 抓一次几何（等框架布局稳定）；每个 bid 只抓一次
-                static NSMutableSet *sGeomDone = nil;
-                if (!sGeomDone) sGeomDone = [NSMutableSet set];
-                if (![sGeomDone containsObject:bid]) {
-                    [sGeomDone addObject:bid];
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
-                                   dispatch_get_main_queue(), ^{
-                        WIProbeGeomNow([NSString stringWithFormat:@"bid=%@", bid], bid);
-                    });
-                }
+                // v1.2.124：v1.2.116~123 的几何探针（0.8s 延迟抓取 + sGeomDone 去重集）
+                // 已随缝隙工作定档整体删除——UP 分支只剩 flush，零延迟零额外调度。
             } else if (mode == 0 && reason == 4) {
                 WILog(@"NATIVE-EL pill DOWN bid=%@", bid);
                 // v1.2.8（老板定档）：被压就不动它——alert 显示期（3-5s）结束后框架自然拉回，
@@ -1583,10 +1577,17 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
     NSString *bid = WIBidOf(self);
     if (!bid) return %orig;   // v1.2.59 铁律：框架自建实例（无我们 bid 标记）一律走原生内容
 
+    // v1.2.124：锁内读；构建放锁外（WIBuildPillView 内部自取锁，持锁调用会死锁）；
+    // 写回再取锁。双线程同时构建时后写覆盖前写，被覆盖实例失去引用自然回收，
+    // 框架只消费 getter 返回值，一致性无虞。
+    WIStateLock();
     UIView *v = WIPillViews[bid];
+    WIStateUnlock();
     if (!v) {
         v = WIBuildPillView(bid);
+        WIStateLock();
         WIPillViews[bid] = v;
+        WIStateUnlock();
     }
     return v;
 }
@@ -1607,7 +1608,10 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
         objc_setAssociatedObject(self, &kWILeadingKey, v, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         WIInstallLeadingContent(v, bid);
     }
+    // v1.2.124：登记读写收进状态锁（本 getter 在布局线程，WIUpdatePill 在主线程读）
+    WIStateLock();
     if (WILeadViews[bid] != v) WILeadViews[bid] = v;
+    WIStateUnlock();
     return v;
 }
 
@@ -1646,7 +1650,7 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
     // ⭐ v1.2.91 CPU：本 getter 每帧被布局调（每秒几十次）。计数与显隐都没变 → 直接返回，
     // 跳过 stringWithFormat + Core Text 测量 + frame 写（v1.2.40"没变不动"纪律的延伸）。
     // 缓存键 = 已渲染的计数值；隐藏态会清空，所以恢复显示时必然重建。
-    NSInteger count = [WICounts[bid] integerValue];
+    WIStateLock(); NSInteger count = [WICounts[bid] integerValue]; WIStateUnlock();   // v1.2.124：状态锁（布局线程读）
     if (count < 1) count = 1;
     NSNumber *cached = objc_getAssociatedObject(lb, &kWITrailCountKey);
     if (cached && [cached integerValue] == count && !lb.hidden) return lb;
@@ -1769,20 +1773,23 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
                 // v1.2.56：消息下移让位发送人行（y 28→56），最多两排不变
                 // v1.2.57：x 12→18 与图标对齐（老板实机截图定版：消息太靠左不好看）
                 msgLb.frame = CGRectMake(33, 56, s.width - 45, MAX(18, s.height - 62));
-                NSString *t = WILastMsg[bid] ?: @"";
+                WIStateLock(); NSString *t = WILastMsg[bid]; WIStateUnlock();   // v1.2.124：状态锁
+                t = t ?: @"";
                 if (![msgLb.text isEqualToString:t]) msgLb.text = t;
             }
             UILabel *senderLb = (UILabel *)[v viewWithTag:105];
             if (senderLb) {
                 senderLb.frame = CGRectMake(33, 38, s.width - 45, 16);
-                NSString *sn = WILastSender[bid] ?: @"";
+                WIStateLock(); NSString *sn = WILastSender[bid]; WIStateUnlock();   // v1.2.124：状态锁
+                sn = sn ?: @"";
                 if (![senderLb.text isEqualToString:sn]) senderLb.text = sn;
             }
             // v1.2.54：时间 label 钉右上角（按真实卡宽）+ 刷新内容；v1.2.55 左移 20pt（老板定版）
             UILabel *timeLb = (UILabel *)[v viewWithTag:104];
             if (timeLb) {
                 timeLb.frame = CGRectMake(s.width - 116, 10, 94, 16);
-                NSString *ts = WITimeString(WILastMsgTime[bid]);
+                WIStateLock(); NSDate *cpTime = WILastMsgTime[bid]; WIStateUnlock();   // v1.2.124：状态锁
+                NSString *ts = WITimeString(cpTime);
                 if (![timeLb.text isEqualToString:ts]) timeLb.text = ts;
             }
             // v1.2.62（老板定版"跟着发件人走，不要单独一套"）：不再写死 y=30，
@@ -1875,7 +1882,8 @@ static void WIProbeGeomNow(NSString *why, NSString *bid) {
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             for (NSString *bid in [WIAssertions allKeys]) {
-                if (WIAssertions[bid] == self) {
+                WIStateLock(); BOOL wiAssertionIsSelf = (WIAssertions[bid] == self); WIStateUnlock();   // v1.2.124：状态锁
+                if (wiAssertionIsSelf) {
                     WILog(@"ASSERT-INVALIDATED bid=%@ reason=%@", bid, reason);
                     WICleanupPillState(bid);
                     break;
@@ -1956,6 +1964,9 @@ static void WIReadPrefs(void) {
             CGFloat v = [ly floatValue];
             if (v >= 0.0 && v <= 932.0) WILandY = v;
         }
+        // v1.2.124：白名单重建收进状态锁——本函数在 ctor（NC hook 装好后）执行，
+        // 与通知线程的 containsObject 读（1975 行）存在理论竞态窗口
+        WIStateLock();
         [WIPersistentBIDs removeAllObjects];
         // AltList 多选页把"开着开关的 App bid 数组"整体写进 enabledApps：
         // 键值一变（Darwin 通知触发重读）→ 白名单即时更新，选中即常驻、取消即不常驻
@@ -1968,6 +1979,7 @@ static void WIReadPrefs(void) {
             // 选择页从未保存过：默认微信 + QQ 常驻（老板指定）
             [WIPersistentBIDs addObjectsFromArray:@[ @"com.tencent.xin", @"com.tencent.mqq" ]];
         }
+        WIStateUnlock();
     } @catch (id e) {}
 }
 
@@ -1982,18 +1994,23 @@ static void WIReadPrefs(void) {
 static void WINotificationArrived(NSString *bid, BOOL count) {
     if (!bid || ![bid length]) bid = @"unknown";
     if (!WIPrefEnabled) return; // 总开关关：全链路零痕迹
-    if (![WIPersistentBIDs containsObject:bid]) { // v1.2.25：白名单外不常驻（老板语义：打开=常驻，关闭=不常驻）
+    WIStateLock(); BOOL wiWhitelisted = [WIPersistentBIDs containsObject:bid]; WIStateUnlock();   // v1.2.124：状态锁（本函数线程不受控）
+    if (!wiWhitelisted) { // v1.2.25：白名单外不常驻（老板语义：打开=常驻，关闭=不常驻）
         WILog(@"NOTIF skipped bid=%@ (not whitelisted)", bid);
         return;
     }
     if (count) {
+        // v1.2.124：读改写一次取锁（本函数线程不受控，与主线程/布局线程的访问互斥）
+        WIStateLock();
         NSInteger c = [WICounts[bid] integerValue] + 1;
         WICounts[bid] = @(c);
+        WIStateUnlock();
         WILog(@"NOTIF arrived bid=%@ count=%ld", bid, (long)c);
     }
     // v1.2.2：收到通知立刻后台预取图标（DYN 同款时机——视图 getter 零重活的前提）
     WIFetchIconAsync(bid);
-    if (WIAssertions[bid]) {
+    WIStateLock(); BOOL wiHasAssertion2 = (WIAssertions[bid] != nil); WIStateUnlock();   // v1.2.124：状态锁
+    if (wiHasAssertion2) {
         // v1.2.47：划掉检测前移（v1.2.46 修复失效的根因）——v1.2.46 把死元素检测放在
         // WIRegisterPill 里，但本入口在残留 assertion 存在时直接 WIUpdatePill 后提前
         // return，WIRegisterPill 根本不会被调（STALE-DEAD 全天零条实锤）。用户划掉药丸
@@ -2003,19 +2020,19 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         // 修法：通知入口先行判定药丸视图已脱离视图树（window==nil）= 元素已被划掉，
         // 立即走框架正式作废通道清账本，再走正常注册重建。判定口径与 v1.2.46 一致
         //（视图缺失≠死亡：元素可能已注册但还没被框架首次布局要视图，不误杀）。
-        UIView *oldPill = WIPillViews[bid];
+        WIStateLock(); UIView *oldPill = WIPillViews[bid]; WIStateUnlock();   // v1.2.124：状态锁
         if (oldPill && oldPill.window == nil) {
             // v1.2.49：计数保留判定（老板实测"发着发着清零重计"根因）——WILastMode 0/-1 =
             // 元素是框架压制期拆的（非用户划掉），计数必须延续；2/1/3 = 药丸可见时消失 =
             // 用户划掉（已处理），维持"从 1 重计"原语义。快照在作废前取，作废清账后回填
-            long long lm = WILastMode[bid] ? [WILastMode[bid] longLongValue] : 99;
+            WIStateLock(); long long lm = WILastMode[bid] ? [WILastMode[bid] longLongValue] : 99; WIStateUnlock();   // v1.2.124：状态锁
             BOOL keepCount = (lm == 0 || lm == -1);
             WILog(@"STALE-DEAD on notif bid=%@ (view detached, lastMode=%lld), invalidate + re-register", bid, lm);
             dispatch_async(dispatch_get_main_queue(), ^{
                 @try {
-                    NSNumber *savedCount = keepCount ? WICounts[bid] : nil;
+                    WIStateLock(); NSNumber *savedCount = keepCount ? WICounts[bid] : nil; WIStateUnlock();   // v1.2.124：状态锁
                     WIInvalidatePill(bid);
-                    if (savedCount) WICounts[bid] = savedCount;
+                    if (savedCount) { WIStateLock(); WICounts[bid] = savedCount; WIStateUnlock(); }   // v1.2.124：状态锁
                     WIRegisterPill(bid);
                 } @catch (id e) { WILog(@"STALE-DEAD re-register exception: %@", e); }
             });
@@ -2073,10 +2090,13 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
             // v1.2.48：与 NOTIF arrived/skipped 完全重复的 BULLETIN arrived 行打点删除
             //（白名单外的 bulletin（shortcuts 等）此前每条都白打一行，日志刷屏）
             // v1.2.49：大窗信息卡内容源登记（每条覆盖，主线程写）
+            // v1.2.124：三个容器写一次取锁（本块在主线程，与布局线程的读方互斥）
+            WIStateLock();
             if ([msgText length]) WILastMsg[bid] = msgText;
             if ([senderText length]) WILastSender[bid] = senderText;   // v1.2.56 发送人
             WILastMsgTime[bid] = [NSDate date];
-            if (WIPrefLogging) WILog(@"BULLETIN msg len=%ld bid=%@ first=%@",
+            WIStateUnlock();
+            WILog(@"BULLETIN msg len=%ld bid=%@ first=%@",
                                      (long)[msgText length], bid,
                                      [msgText length] ? [msgText substringToIndex:MIN((NSUInteger)20, [msgText length])] : @"-");
             WINotificationArrived(bid, YES);
@@ -2212,7 +2232,11 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         dispatch_async(dispatch_get_main_queue(), ^{
             @try {
                 // v1.2.22 降噪：无药丸无计数的 App 静默（绝大多数是前台状态栏刷新噪音）
-                if (!WIAssertions[bid] && [WICounts[bid] integerValue] < 1) return;
+                // v1.2.124：两个字典读一次取锁（分两次读中间状态可能变）
+                WIStateLock();
+                BOOL wiHasPillState = (WIAssertions[bid] != nil) || ([WICounts[bid] integerValue] >= 1);
+                WIStateUnlock();
+                if (!wiHasPillState) return;
                 WILog(@"SCENE-FOREGROUND bid=%@", bid);
                 WIInvalidatePill(bid);
             } @catch (id e) { WILog(@"SCENE-FOREGROUND exception: %@", e); }
@@ -2255,7 +2279,8 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIGateOpen = YES;   // v1.2.91：全部状态就绪 → 开闸（非 iOS16 在上方已 return，闸门保持关闭）
     WISetupNCHooks();   // v1.2.104：优先在装载期装（类已在则立即生效，否则 _addBulletin: 兜底再试）
     WIReadPrefs();
-    WISetupOutsetsProbe();   // v1.2.116：必须在 WIReadPrefs 之后（否则 WILog 开关还没读进来，日志会被自己吞掉）
+    // v1.2.124：outsets 探针装配（原 WISetupOutsetsProbe）已删——缝隙工作 v1.2.123 定档，
+    // preferredEdgeOutsets... 不再被 hook，框架回落原生实现（行为零变化）
     WILog(@"=== NotificationIslandPersist v%@ loaded, springboard pid=%d ===", WI_VERSION, getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landX=%.1f landY=%.1f logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
