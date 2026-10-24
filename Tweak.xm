@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.102
+// NotificationIslandPersist v1.2.103
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -55,7 +55,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.102"
+#define WI_VERSION @"1.2.103"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -162,64 +162,104 @@ static void WIOpenURL(NSURL *url) {
     @catch (id e) { WIDiagLog(@"OPENURL-FAIL via=UIApplication url=%@", [url absoluteString], e); }
 }
 
-// v1.2.102：方案 B —— 点按时激活系统里那条活着的对应通知请求（与原生点按完全同源，
-// 微信因此收到 UNNotificationResponse、自己跳进私聊）。全运行期 NSClassFromString + respondsToSelector
-// 探测 + 多候选 selector + 全量诊断 + 失败回退 WILaunchApp，零崩零回归风险。
-// 返回 YES=已尝试激活（调用方不要再冷启动 App）；NO=不可用/失败（调用方走 A/冷启动兜底）。
+// v1.2.103：方案 B（修正版）——点按时走系统原生通知的"执行默认动作"通道。
+// 链路（本地 iOS16 运行时 dump 实锤）：
+//   [UIApplication sharedApplication] 即 SpringBoard : UISystemShellApplication
+//   → -notificationDispatcher (SBNCNotificationDispatcher)
+//   → -dispatcher (NCNotificationDispatcher) / -dispatcherDelegate (SBNCNotificationDispatcherDelegate)
+//   → -notificationsLoadedForSectionIdentifier: 取 NCNotificationRequest
+//   → request.defaultAction (NCNotificationAction)
+//   → [dispatcher destination:executeAction:forNotificationRequest:requestAuthentication:withParameters:completion:]
+//     内部即原生点按同款 launchForegroundApplicationForAction:，微信收到 UNNotificationResponse 自己跳私聊。
+// 全程 respondsToSelector 探测 + 诊断 + 失败 return NO（调用方回退 A/冷启动），零崩零回归。
 static BOOL WIActivateNativeNotification(NSString *bid) {
     if (![bid length]) return NO;
     @try {
-        // 1) 取 store（拿请求）与 dispatcher/controller（执行激活）
-        id store = nil, disp = nil;
-        Class storeCls = NSClassFromString(@"NCNotificationStore");
-        if (storeCls && [storeCls respondsToSelector:@selector(sharedInstance)])
-            store = [storeCls performSelector:@selector(sharedInstance)];
-        Class dispCls = NSClassFromString(@"NCNotificationDispatcher");
-        if (!dispCls) dispCls = NSClassFromString(@"SBNCNotificationController");
-        if (dispCls && [dispCls respondsToSelector:@selector(sharedInstance)])
-            disp = [dispCls performSelector:@selector(sharedInstance)];
-        WIDiagLog(@"NATIVE-ACTIV bid=%@ store=%@ disp=%@ dispClass=%@", bid,
-                  store ? @"YES" : @"NO", disp ? @"YES" : @"NO",
-                  disp ? NSStringFromClass([disp class]) : @"-");
-        if (!store || !disp) { WIDiagLog(@"NATIVE-ACTIV no-api bid=%@", bid); return NO; }
+        // 1) SpringBoard 实例（UIApplication 子类）→ 通知调度器
+        id sb = [UIApplication sharedApplication];
+        SEL ndSel = @selector(notificationDispatcher);
+        if (![sb respondsToSelector:ndSel]) {
+            WIDiagLog(@"NATIV-ACT no-sbApi bid=%@ sb=%@", bid, NSStringFromClass([sb class]));
+            return NO;
+        }
+        id sbDisp = [sb performSelector:ndSel];
+        if (!sbDisp) { WIDiagLog(@"NATIV-ACT no-sbDisp bid=%@", bid); return NO; }
+        id ncDisp  = [sbDisp respondsToSelector:@selector(dispatcher)] ? [sbDisp performSelector:@selector(dispatcher)] : nil;
+        id delegate= [sbDisp respondsToSelector:@selector(dispatcherDelegate)] ? [sbDisp performSelector:@selector(dispatcherDelegate)] : nil;
+        WIDiagLog(@"NATIV-ACT bid=%@ sbDisp=%@ ncDisp=%@ delegate=%@", bid,
+                  NSStringFromClass([sbDisp class]),
+                  ncDisp ? NSStringFromClass([ncDisp class]) : @"-",
+                  delegate ? NSStringFromClass([delegate class]) : @"-");
+        if (!ncDisp) { WIDiagLog(@"NATIV-ACT no-ncDisp bid=%@", bid); return NO; }
 
-        // 2) 按 sectionID 找对应请求
+        // 2) 该 section 的活着的请求（按 sectionIdentifier 精确匹配）
         NSArray *reqs = nil;
-        if ([store respondsToSelector:@selector(notificationRequestsForSectionIdentifier:)])
-            reqs = [store performSelector:@selector(notificationRequestsForSectionIdentifier:) withObject:bid];
-        else if ([store respondsToSelector:@selector(allNotificationRequests)])
-            reqs = [store performSelector:@selector(allNotificationRequests)];
-        WIDiagLog(@"NATIVE-ACTIV reqCount=%lu", (unsigned long)[reqs count]);
-        id target = nil;
-        for (id r in reqs) {
-            NSString *sid = nil;
-            if ([r respondsToSelector:@selector(sectionIdentifier)]) sid = [r sectionIdentifier];
-            if (sid && [sid isEqualToString:bid]) { target = r; break; }
+        SEL rqSel = @selector(notificationsLoadedForSectionIdentifier:);
+        if ([ncDisp respondsToSelector:rqSel]) reqs = [ncDisp performSelector:rqSel withObject:bid];
+        BOOL isArr = [reqs isKindOfClass:[NSArray class]];
+        WIDiagLog(@"NATIV-ACT reqCount=%lu", (unsigned long)(isArr ? [reqs count] : 0));
+        id req = nil;
+        if (isArr) {
+            for (id r in reqs) {
+                NSString *sid = [r respondsToSelector:@selector(sectionIdentifier)] ? [r sectionIdentifier] : nil;
+                if (sid && [sid isEqualToString:bid]) { req = r; break; }
+            }
+            if (!req && [reqs count]) req = [reqs lastObject];
         }
-        if (!target) { WIDiagLog(@"NATIVE-ACTIV no-match bid=%@", bid); return NO; }
+        if (!req) { WIDiagLog(@"NATIV-ACT no-req bid=%@", bid); return NO; }
+        id action = [req respondsToSelector:@selector(defaultAction)] ? [req performSelector:@selector(defaultAction)] : nil;
+        WIDiagLog(@"NATIV-ACT req=%@ action=%@", NSStringFromClass([req class]), action ? @"YES" : @"NO");
 
-        // 3) 激活（多候选 selector，命中标即调，并打点告知实际用了哪个）
-        if ([disp respondsToSelector:@selector(activateNotificationRequest:withContext:activationType:)]) {
-            SEL act = @selector(activateNotificationRequest:withContext:activationType:);
-            NSMethodSignature *sg = [disp methodSignatureForSelector:act];
-            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
-            [inv setTarget:disp]; [inv setSelector:act];
-            [inv setArgument:&target atIndex:2];
-            id ctx = nil; [inv setArgument:&ctx atIndex:3];
-            NSUInteger at = 0; [inv setArgument:&at atIndex:4];
-            [inv invoke];
-            WIDiagLog(@"NATIVE-ACTIV dispatched(3arg) bid=%@", bid); return YES;
-        } else if ([disp respondsToSelector:@selector(activateNotificationRequest:)]) {
-            [disp performSelector:@selector(activateNotificationRequest:) withObject:target];
-            WIDiagLog(@"NATIVE-ACTIV dispatched(1arg) bid=%@", bid); return YES;
-        } else if ([disp respondsToSelector:@selector(activateRequest:)]) {
-            [disp performSelector:@selector(activateRequest:) withObject:target];
-            WIDiagLog(@"NATIVE-ACTIV dispatched(activateRequest) bid=%@", bid); return YES;
+        // 3) 目的地（banner 优先，其次通知中心/锁屏）
+        id dest = nil;
+        for (NSString *s in @[@"bannerDestination", @"notificationCenterDestination", @"dashBoardDestination"]) {
+            SEL ds = NSSelectorFromString(s);
+            if ([sbDisp respondsToSelector:ds]) { id d = [sbDisp performSelector:ds]; if (d) { dest = d; break; } }
         }
-        WIDiagLog(@"NATIVE-ACTIV no-actSel bid=%@ dispClass=%@", bid, NSStringFromClass([disp class]));
+        if (!dest && [delegate respondsToSelector:@selector(bannerDestination)])
+            dest = [delegate performSelector:@selector(bannerDestination)];
+        WIDiagLog(@"NATIV-ACT dest=%@", dest ? NSStringFromClass([dest class]) : @"-");
+
+        // 4a) 正规漏斗：dispatcher 执行默认动作（内部触发 delegate 前台启动）
+        SEL exSel = @selector(destination:executeAction:forNotificationRequest:requestAuthentication:withParameters:completion:);
+        if (action && [ncDisp respondsToSelector:exSel]) {
+            NSMethodSignature *sg = [ncDisp methodSignatureForSelector:exSel];
+            if (sg) {
+                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
+                [inv setTarget:ncDisp]; [inv setSelector:exSel];
+                [inv setArgument:&dest   atIndex:2];
+                [inv setArgument:&action atIndex:3];
+                [inv setArgument:&req    atIndex:4];
+                id auth = nil;       [inv setArgument:&auth       atIndex:5];
+                id params = nil;     [inv setArgument:&params     atIndex:6];
+                id completion = nil; [inv setArgument:&completion atIndex:7];
+                [inv invoke];
+                WIDiagLog(@"NATIV-ACT executed(executeAction) bid=%@", bid);
+                return YES;
+            }
+        }
+        // 4b) 兜底：直接调 delegate 的前台启动（原生点按最终落点）
+        SEL fgSel = @selector(dispatcher:launchForegroundApplicationForAction:notificationRequest:fromDestination:withParameters:);
+        if (action && [delegate respondsToSelector:fgSel]) {
+            NSMethodSignature *sg = [delegate methodSignatureForSelector:fgSel];
+            if (sg) {
+                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
+                [inv setTarget:delegate]; [inv setSelector:fgSel];
+                [inv setArgument:&ncDisp atIndex:2];
+                [inv setArgument:&action atIndex:3];
+                [inv setArgument:&req    atIndex:4];
+                [inv setArgument:&dest   atIndex:5];
+                id params = nil; [inv setArgument:&params atIndex:6];
+                [inv invoke];
+                WIDiagLog(@"NATIV-ACT executed(delegateFG) bid=%@", bid);
+                return YES;
+            }
+        }
+        WIDiagLog(@"NATIV-ACT no-exec-win bid=%@ action=%@ delegate=%@", bid,
+                  action ? @"Y" : @"N", delegate ? @"Y" : @"N");
         return NO;
     } @catch (id e) {
-        WIDiagLog(@"NATIVE-ACTIV exception bid=%@ err=%@", bid, e);
+        WIDiagLog(@"NATIV-ACT exception bid=%@ err=%@", bid, e);
         return NO;
     }
 }
