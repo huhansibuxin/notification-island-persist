@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.125
+// NotificationIslandPersist v1.2.126
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -57,7 +57,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.125"
+#define WI_VERSION @"1.2.126"
 
 // ---------- v1.2.124 全量优化总览（老板指令：探针全删 / 日志受门控 / 热路径精确命中 / 鲁棒性） ----------
 // ① 探针整体删除：v1.2.116~123 缝隙探针（PROBE-OUTSETS / PROBE-GEOM2 / WIProbeGeomNow /
@@ -627,25 +627,28 @@ static void WIFetchIconAsync(NSString *bid) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         UIImage *img = WIFetchIconSync(bid);
         dispatch_async(dispatch_get_main_queue(), ^{
-            // v1.2.124：回写收进状态锁；槽位数组**快照 copy** 后锁外刷图——原代码锁外
-            // 直接遍历 WIIconSlots[bid]，若同时有人 removeObjectForKey（清理路径）=
-            // 遍历中变异崩溃。每条 return 路径都确保先解锁。
+            // v1.2.126：回写收进状态锁，1 lock / 1 unlock 平衡结构（v1.2.124 旧版是
+            // 1 lock / 3 unlock 的分支互斥写法——运行时正确但静态不可验证，锁区间分析
+            // 器的 depth 基准被污染 -2，把后面的漏网访问全掩盖了）。槽位数组**快照 copy**
+            // 后锁外刷图（锁外直接遍历 = 清理路径 removeObjectForKey 时遍历中变异崩溃）。
+            // 日志移到锁外（本来就与锁无关）。
             NSMutableArray *arr = nil;
+            BOOL wiIconOk = NO, wiFirstFail = NO;
             WIStateLock();
             [WIFetching removeObject:bid];
-            if (![img isKindOfClass:[UIImage class]]) {
-                if (![WIFailedBIDs containsObject:bid]) {
-                    [WIFailedBIDs addObject:bid];
-                    WIStateUnlock();
-                    WILog(@"ICON FAILED all paths bid=%@", bid);
-                } else {
-                    WIStateUnlock();
-                }
+            if ([img isKindOfClass:[UIImage class]]) {
+                WIIconCache[bid] = img;
+                arr = [WIIconSlots[bid] copy];
+                wiIconOk = YES;
+            } else if (![WIFailedBIDs containsObject:bid]) {
+                [WIFailedBIDs addObject:bid];
+                wiFirstFail = YES;
+            }
+            WIStateUnlock();
+            if (!wiIconOk) {
+                if (wiFirstFail) WILog(@"ICON FAILED all paths bid=%@", bid);
                 return;
             }
-            WIIconCache[bid] = img;
-            arr = [WIIconSlots[bid] copy];
-            WIStateUnlock();
             WILog(@"ICON ok (async) bid=%@", bid);
             // 刷新已存在的图标槽位（药丸/leading 里的 UIImageView），顺带隐藏蓝点占位
             for (UIImageView *iv in arr) {
@@ -962,7 +965,12 @@ static void WIUpdatePill(NSString *bid) {
 //   同时修构建时序 bug：注册后初始 mode=1 时旧版不建 label，后来变主岛(2)时无 label 可显示
 //   → 大岛只有图标没数字（实测截图实锤）。改为恒建 label 用 hidden 控制显隐。
 static void WIUpdatePillForMode(NSString *bid, long long mode) {
-    UIView *v = WIPillViews[bid];
+    // v1.2.126：补状态锁——本函数唯一调用点在 setLayoutMode 的**主线程**块，但写方
+    // （minimalView getter 的 WIPillViews[bid]=v）在布局线程持锁写 ⇒ 主线程无锁读 vs
+    // 布局线程持锁写 = v1.2.40 同类跨线程字典竞争（哈希表写一半时被读 = 偶发安全模式）。
+    // v1.2.124 锁点审计漏了它：当时的锁区间分析器 depth 基准被 WIFetchIconAsync 的
+    // 1-lock/3-exit 写法污染 -2，把这个访问的 depth 显示成非 0 而逃过扫描。
+    WIStateLock(); UIView *v = WIPillViews[bid]; WIStateUnlock();
     if (!v) return;
     // v1.2.91：minimal 视图仅协议占位（不上屏）→ 只同步计数 label 显隐，宽度归框架协商
     UILabel *lb = (UILabel *)[v viewWithTag:99];
@@ -1306,11 +1314,16 @@ static void WILandPlaceWindow(void) {
 // 只展示一个（老板定版"副岛常驻一个"）：取最近有消息、且仍在常驻的 bid
 static NSString *WILandPickBid(void) {
     NSString *best = nil; NSDate *bestT = nil;
-    for (NSString *b in WIAssertions) {
+    // v1.2.126：allKeys 快照收进锁、锁外遍历（旧版直接枚举 WIAssertions 本体 + 锁外
+    // 调 count/allKeys——与 WIFlushPendingPills v1.2.124 修掉的"遍历中变异"同类。
+    // 本函数与写方都在主线程，实际窗口极小，但统一锁策略要求枚举一律走快照，
+    // 静态锁区间分析才可验证（v1.2.124 审计漏此两点：分析器 depth 基准被污染）
+    WIStateLock(); NSArray *wiAssertKeys = [WIAssertions allKeys]; WIStateUnlock();
+    for (NSString *b in wiAssertKeys) {
         WIStateLock(); NSDate *t = WILastMsgTime[b]; WIStateUnlock();   // v1.2.124：状态锁
         if (!bestT || (t && [t compare:bestT] == NSOrderedDescending)) { best = b; bestT = t; }
     }
-    if (!best && [WIAssertions count]) best = [[WIAssertions allKeys] firstObject];
+    if (!best && wiAssertKeys.count) best = wiAssertKeys.firstObject;
     return best;
 }
 
@@ -1882,7 +1895,10 @@ static void WIUpdateLandscapeIsland(void) {
     // 防与主线程的状态表读写相撞（v1.2.40 跨线程字典读写实锤过会崩）
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
-            for (NSString *bid in [WIAssertions allKeys]) {
+            // v1.2.126：allKeys 快照收进锁（旧版锁外调 allKeys = v1.2.124 flush 快照
+            // 模式不一致的漏网点；本块虽在主线程，统一策略 + 静态可验证）
+            WIStateLock(); NSArray *wiAssertKeys = [WIAssertions allKeys]; WIStateUnlock();
+            for (NSString *bid in wiAssertKeys) {
                 WIStateLock(); BOOL wiAssertionIsSelf = (WIAssertions[bid] == self); WIStateUnlock();   // v1.2.124：状态锁
                 if (wiAssertionIsSelf) {
                     WILog(@"ASSERT-INVALIDATED bid=%@ reason=%@", bid, reason);
