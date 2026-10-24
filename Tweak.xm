@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.103
+// NotificationIslandPersist v1.2.104
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -55,7 +55,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.103"
+#define WI_VERSION @"1.2.104"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -162,7 +162,64 @@ static void WIOpenURL(NSURL *url) {
     @catch (id e) { WIDiagLog(@"OPENURL-FAIL via=UIApplication url=%@", [url absoluteString], e); }
 }
 
-// v1.2.103：方案 B（修正版）——点按时走系统原生通知的"执行默认动作"通道。
+// ---------- v1.2.104：原生 NCNotificationRequest 缓存 ----------
+// 为什么不再"查现存请求"：系统没有按 sectionID 取现存请求的 getter——
+// notificationsLoadedForSectionIdentifier: 是"通知已加载"的回调，实测 reqCount=0（1.2.103 实机日志）。
+// 做法：请求流经 NCNotificationDispatcher 时把对象抓住（强引用），点按时用这个真对象执行 defaultAction。
+static NSMutableDictionary<NSString *, id> *WIRequests = nil;   // v1.2.104 sectionID -> NCNotificationRequest
+static IMP WIOrigPostReq = NULL;
+static IMP WIOrigWillPresent = NULL;
+static IMP WIOrigWillPresentSup = NULL;
+static BOOL WIReqHookDone = NO;
+
+static void WICacheIncomingRequest(id req) {
+    @try {
+        if (!req) return;
+        id sid = WITrySel(req, @"sectionIdentifier");
+        if (![sid isKindOfClass:[NSString class]] || ![sid length]) return;
+        NSString *sidCopy = [sid copy];
+        // 铁律：全局状态字典一律收口主线程（dispatcher 钩子在后台队列回调）
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!WIRequests) WIRequests = [NSMutableDictionary dictionary];
+            WIRequests[sidCopy] = req;   // 强引用：系统回收后我们仍持有 action（runner）
+        });
+    } @catch (id e) {}
+}
+
+static id WIHookPostReq(id self, SEL _cmd, id req) {
+    WICacheIncomingRequest(req);
+    return WIOrigPostReq ? ((id (*)(id, SEL, id))WIOrigPostReq)(self, _cmd, req) : nil;
+}
+static id WIHookWillPresent(id self, SEL _cmd, id dest, id req) {
+    WICacheIncomingRequest(req);
+    return WIOrigWillPresent ? ((id (*)(id, SEL, id, id))WIOrigWillPresent)(self, _cmd, dest, req) : nil;
+}
+static id WIHookWillPresentSup(id self, SEL _cmd, id dest, id req, BOOL sup) {
+    WICacheIncomingRequest(req);
+    return WIOrigWillPresentSup ? ((id (*)(id, SEL, id, id, BOOL))WIOrigWillPresentSup)(self, _cmd, dest, req, sup) : nil;
+}
+
+// 钩子安装：只在类存在时装（NSClassFromString 判定），装成功一次即止。
+// 由 %ctor 与 _addBulletin: 双入口调用（都是事件驱动，无轮询）。
+static void WISetupNCHooks(void) {
+    if (WIReqHookDone) return;
+    Class c = NSClassFromString(@"NCNotificationDispatcher");
+    if (!c) return;
+    int n = 0;
+    SEL s1 = NSSelectorFromString(@"postNotificationWithRequest:");
+    Method m1 = class_getInstanceMethod(c, s1);
+    if (m1) { WIOrigPostReq = method_setImplementation(m1, (IMP)WIHookPostReq); n++; }
+    SEL s2 = NSSelectorFromString(@"destination:willPresentNotificationRequest:");
+    Method m2 = class_getInstanceMethod(c, s2);
+    if (m2) { WIOrigWillPresent = method_setImplementation(m2, (IMP)WIHookWillPresent); n++; }
+    SEL s3 = NSSelectorFromString(@"destination:willPresentNotificationRequest:suppressAlerts:");
+    Method m3 = class_getInstanceMethod(c, s3);
+    if (m3) { WIOrigWillPresentSup = method_setImplementation(m3, (IMP)WIHookWillPresentSup); n++; }
+    WIReqHookDone = (n > 0);
+    WIDiagLog(@"NC-HOOK installed=%d count=%d", WIReqHookDone ? 1 : 0, n);
+}
+
+// v1.2.104：方案 B（修正版）——点按时走系统原生通知的"执行默认动作"通道。
 // 链路（本地 iOS16 运行时 dump 实锤）：
 //   [UIApplication sharedApplication] 即 SpringBoard : UISystemShellApplication
 //   → -notificationDispatcher (SBNCNotificationDispatcher)
@@ -192,23 +249,48 @@ static BOOL WIActivateNativeNotification(NSString *bid) {
                   delegate ? NSStringFromClass([delegate class]) : @"-");
         if (!ncDisp) { WIDiagLog(@"NATIV-ACT no-ncDisp bid=%@", bid); return NO; }
 
-        // 2) 该 section 的活着的请求（按 sectionIdentifier 精确匹配）
-        NSArray *reqs = nil;
-        SEL rqSel = @selector(notificationsLoadedForSectionIdentifier:);
-        if ([ncDisp respondsToSelector:rqSel]) reqs = [ncDisp performSelector:rqSel withObject:bid];
-        BOOL isArr = [reqs isKindOfClass:[NSArray class]];
-        WIDiagLog(@"NATIV-ACT reqCount=%lu", (unsigned long)(isArr ? [reqs count] : 0));
-        id req = nil;
-        if (isArr) {
-            for (id r in reqs) {
-                NSString *sid = [r respondsToSelector:@selector(sectionIdentifier)] ? [r sectionIdentifier] : nil;
-                if (sid && [sid isEqualToString:bid]) { req = r; break; }
+        // 2) 取请求：v1.2.104 优先用通知到达时缓存的真对象（系统没有"查现存请求"的 getter）
+        id req = WIRequests[bid];
+        if (req) {
+            WIDiagLog(@"NATIV-ACT reqSource=cache req=%@", NSStringFromClass([req class]));
+        } else {
+            NSArray *reqs = nil;
+            SEL rqSel = @selector(notificationsLoadedForSectionIdentifier:);
+            if ([ncDisp respondsToSelector:rqSel]) reqs = [ncDisp performSelector:rqSel withObject:bid];
+            BOOL isArr = [reqs isKindOfClass:[NSArray class]];
+            WIDiagLog(@"NATIV-ACT reqSource=getter reqCount=%lu", (unsigned long)(isArr ? [reqs count] : 0));
+            if (isArr) {
+                for (id r in reqs) {
+                    NSString *sid = [r respondsToSelector:@selector(sectionIdentifier)] ? [r sectionIdentifier] : nil;
+                    if (sid && [sid isEqualToString:bid]) { req = r; break; }
+                }
             }
-            if (!req && [reqs count]) req = [reqs lastObject];
         }
         if (!req) { WIDiagLog(@"NATIV-ACT no-req bid=%@", bid); return NO; }
         id action = [req respondsToSelector:@selector(defaultAction)] ? [req performSelector:@selector(defaultAction)] : nil;
         WIDiagLog(@"NATIV-ACT req=%@ action=%@", NSStringFromClass([req class]), action ? @"YES" : @"NO");
+
+        // 3a) v1.2.104：最直接的路——action 自带的 runner 执行（原生点按就是它；
+        //     NCBulletinActionRunner 内部持有 bulletin+observer，把响应回给 App）
+        id runner = [action respondsToSelector:@selector(actionRunner)] ? [action performSelector:@selector(actionRunner)] : nil;
+        SEL runSel = NSSelectorFromString(@"executeAction:fromOrigin:endpoint:withParameters:completion:");
+        WIDiagLog(@"NATIV-ACT runner=%@", runner ? NSStringFromClass([runner class]) : @"-");
+        if (runner && [runner respondsToSelector:runSel]) {
+            NSMethodSignature *sg = [runner methodSignatureForSelector:runSel];
+            if (sg) {
+                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
+                [inv setTarget:runner]; [inv setSelector:runSel];
+                id origin = nil, endpoint = nil, params = nil, completion = nil;
+                [inv setArgument:&action   atIndex:2];
+                [inv setArgument:&origin   atIndex:3];
+                [inv setArgument:&endpoint atIndex:4];
+                [inv setArgument:&params   atIndex:5];
+                [inv setArgument:&completion atIndex:6];
+                [inv invoke];
+                WIDiagLog(@"NATIV-ACT executed(runner) bid=%@", bid);
+                return YES;
+            }
+        }
 
         // 3) 目的地（banner 优先，其次通知中心/锁屏）
         id dest = nil;
@@ -1908,6 +1990,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 %hook BBServer
 
 - (id)_addBulletin:(id)bulletin {
+    WISetupNCHooks();   // v1.2.104：首个通知到达时兜底安装（%ctor 时类可能还没加载）
     id r = %orig;
     @try {
         NSString *bid = WIStrSel(bulletin, @"sectionID");
@@ -2137,6 +2220,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIGateOpen = YES;   // v1.2.91：全部状态就绪 → 开闸（非 iOS16 在上方已 return，闸门保持关闭）
+    WISetupNCHooks();   // v1.2.104：优先在装载期装（类已在则立即生效，否则 _addBulletin: 兜底再试）
     WIReadPrefs();
     WILog(@"=== NotificationIslandPersist v%@ loaded, springboard pid=%d ===", WI_VERSION, getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landX=%.1f landY=%.1f logging=%d whitelist=%lu",
