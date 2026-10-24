@@ -55,7 +55,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.100"
+#define WI_VERSION @"1.2.101"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -126,6 +126,9 @@ static void WIDiagLog(NSString *fmt, ...) {
     NSString *line = [NSString stringWithFormat:@"[%@] [DIAG] %@\n", [NSDate date], msg];
     dispatch_async(WILogQueue(), ^{
         @try {
+            // v1.2.100b：改用 C fopen("a") 追加——NSFileHandle fileHandleForWritingAtPath: 在 iOS 上
+            // 与 WILog 的常驻 sFH 争同一文件会返回 nil，导致诊断静默丢弃（实测 0 行）。
+            // fopen "a" 是 O_APPEND，内核保证原子追加，不与 sFH 互相截断。
             NSString *path = @"/var/mobile/Library/Logs/NotifIslandPersist.log";
             NSFileManager *fm = [NSFileManager defaultManager];
             if (![fm fileExistsAtPath:path]) {
@@ -133,8 +136,13 @@ static void WIDiagLog(NSString *fmt, ...) {
                 if (![fm fileExistsAtPath:dir]) [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
                 [fm createFileAtPath:path contents:nil attributes:nil];
             }
-            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
-            if (fh) { [fh seekToEndOfFile]; [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [fh closeFile]; }
+            const char *cpath = [path fileSystemRepresentation];
+            FILE *f = fopen(cpath, "a");
+            if (f) {
+                const char *cstr = [line UTF8String];
+                fwrite(cstr, 1, strlen(cstr), f);
+                fclose(f);
+            }
         } @catch (id e) {}
     });
 }
@@ -344,6 +352,7 @@ static NSMutableDictionary<NSString *, NSString *> *WILastMsg = nil;      // bid
 static NSMutableDictionary<NSString *, NSDate *> *WILastMsgTime = nil;   // bid -> 最后一条消息到达时间
 static NSMutableDictionary<NSString *, NSString *> *WILastSender = nil;  // v1.2.56 bid -> 发送人（BBContent.title）
 static NSMutableDictionary<NSString *, NSString *> *WILaunchURL = nil;   // v1.2.100 bid -> defaultAction.launchURL（点按深链跳私聊用）
+static NSMutableDictionary<NSString *, NSDictionary *> *WIContext = nil;   // v1.2.101 bid -> bulletin.context（push userInfo 副本，B 方案点按透传给 App 跳私聊）
 
 // 把某个 UIImageView 登记到 bid 的槽位（主线程调用）
 static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
@@ -1827,6 +1836,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
                 else if ([lu isKindOfClass:[NSString class]] && [lu length]) launchURLStr = lu;
             }
             if ([launchURLStr length]) WILaunchURL[bid] = launchURLStr;
+            if ([ctx isKindOfClass:[NSDictionary class]]) WIContext[bid] = [ctx copy];   // v1.2.101：存 context 副本（copy 避免 bulletin 释放后野指针），供 B 方案透传
             // 诊断：打印 launchURL 与 context 键，判断 A 方案能否让微信/插件读到并跳私聊
             NSMutableString *ctxKeys = [NSMutableString string];
             id ctx = [bulletin valueForKey:@"context"];
@@ -2022,6 +2032,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WILeadViews = [NSMutableDictionary dictionary];   // v1.2.51 bid -> leading 容器登记（事件驱动同步用）
     WILastMsgTime = [NSMutableDictionary dictionary];
     WILaunchURL  = [NSMutableDictionary dictionary];   // v1.2.100 点按深链 launchURL 登记表
+    WIContext   = [NSMutableDictionary dictionary];   // v1.2.101 通知 context 副本（B 方案点按透传）
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIGateOpen = YES;   // v1.2.91：全部状态就绪 → 开闸（非 iOS16 在上方已 return，闸门保持关闭）
