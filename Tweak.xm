@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.115
+// NotificationIslandPersist v1.2.116
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.115"
+#define WI_VERSION @"1.2.116"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -419,41 +419,6 @@ static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
     if (![arr containsObject:iv]) [arr addObject:iv];
 }
 
-// ---------- 图标圆角（老板要的就是药丸里那个 App 图标的圆角） ----------
-// ⭐ 照灵动通知 1.4.0 的做法：反汇编 `CallAssistNotificationCompactIconView -initWithIcon:` 实锤
-//   `fmov d0, #12.00000000` → 它给图标视图设的圆角半径就是**固定 12pt**（它图标 24pt ⇒ 正好正圆）。
-//   所以这里同样取 12，并加一条保护：不超过短边一半（否则半径大于半边长会画出怪形状）。
-//   图源不动（老板明确：图标本来就有，把圆角改大就行，别换取图路径）。
-static const CGFloat WI_ICON_CORNER_MAX_R = 12.0;   // 与灵动通知同值
-
-// 幂等：可以反复调用（复位 frame 后再补一次也不会出问题）
-// where：调用点标记（字符串字面量，指针唯一），每个来源只记一次日志——用来确认药丸/副岛/横屏
-// 到底是哪一处图标真正上屏。仅 WILog 打点，受调试开关控制。
-static void WIApplyIconCorner(UIImageView *iv, const char *where) {
-    if (!iv) return;
-    CGFloat w = iv.bounds.size.width, h = iv.bounds.size.height;
-    if (w <= 0.5 || h <= 0.5) { w = iv.frame.size.width; h = iv.frame.size.height; }
-    if (w <= 0.5 || h <= 0.5) return;        // 尺寸还没定：等 frame 定下来再补（见 WISnapToPill）
-    CGFloat side = (w < h) ? w : h;
-    CGFloat r = side * 0.5;
-    if (r > WI_ICON_CORNER_MAX_R) r = WI_ICON_CORNER_MAX_R;   // 上限 12（超过短边一半会画歪）
-    iv.clipsToBounds = YES;
-    iv.layer.masksToBounds = YES;
-    iv.layer.cornerRadius = r;
-    if ([iv.layer respondsToSelector:@selector(setCornerCurve:)]) {
-        iv.layer.cornerCurve = kCACornerCurveContinuous;      // 正圆时两种曲率等价
-    }
-    static const void *sSeen[6] = {0};
-    static int sSeenN = 0;
-    BOOL seen = NO;
-    for (int i = 0; i < sSeenN; i++) if (sSeen[i] == (const void *)where) { seen = YES; break; }
-    if (!seen && sSeenN < 6) {
-        sSeen[sSeenN++] = (const void *)where;
-        WILog(@"ICON corner hit=%s side=%.1f r=%.1f bounds=%@", where, side, r,
-              NSStringFromCGRect(iv.bounds));
-    }
-}
-
 // 单次同步取图标（只在后台并发队列调用）。v1.2.5 按运行时 dump 全部重核：
 //   A. +UIApplication _applicationIconImageForBundleIdentifier:format:scale:（dump 实锤存在；
 //      format/scale 类型未知 → 签名自适应，多组取值试到出图为止）
@@ -577,9 +542,6 @@ static UIImage *WIRenderIconFromAppIcon(id appIcon, NSString *bid) {
 // ⭐ v1.2.91：v1.2.28 的"通知附件头像"（头像 A 路 + WICircleCropImage）整体删除——老板实机
 // 确认此路从未取到图，但每条通知都要走 primaryAttachment KVC + 主线程登记 + 可能作废缓存
 // 重取，属纯空消 CPU。微信统一走下面的 App 图标路径（pathD = 唯一实机命中的路）。
-// v1.2.115 曾尝试换图源（bundle 方形 png）保证正圆，老板明确否掉：
-// "图源没有问题，我们本身就获取了通知 APP 的图标，只是把它变成圆角就行" → 已撤除，图标来源保持原样。
-
 static UIImage *WIFetchIconSync(NSString *bid) {
     UIImage *img = nil;
 
@@ -636,7 +598,6 @@ static void WIFetchIconAsync(NSString *bid) {
             for (UIImageView *iv in arr) {
                 if (![iv isKindOfClass:[UIImageView class]]) continue;
                 iv.image = img;
-                WIApplyIconCorner(iv, "async");   // 图标到位后补一次（幂等，事件点一次）
                 for (UIView *sib in iv.superview.subviews)
                     if (sib.tag == 102) sib.hidden = YES;
             }
@@ -669,8 +630,7 @@ static void WIInstallLeadingContent(UIView *container, NSString *bid) {
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((WI_LEAD_PILL_W - WI_LEAD_ICON_W) / 2.0, 4, WI_LEAD_ICON_W, WI_LEAD_ICON_W)];
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
-    iv.clipsToBounds = YES; // v1.2.39 的"方角"定档作废：v1.2.113 老板要求圆角
-    WIApplyIconCorner(iv, "lead");   // 圆角（lead = 药丸/大窗左侧图标，实测最可能上屏的那处）
+    iv.clipsToBounds = YES; // v1.2.39：圆角默认行为撤掉（老板实测定档方角），开关已下线
     iv.tag = 101;
     [container addSubview:iv];
     WIRegisterIconSlot(bid, iv);
@@ -770,10 +730,7 @@ static void WISnapToPill(UIView *v, UILabel *tlb) {
         // 图标停在大窗位置塞进 32x32 容器右缘 42 超界被裁半（老板截图实锤"图标只有一半"，
         // 同 v1.2.59"小岛展开半个图标"）。复位放进本函数=回药丸态的唯一权威路径，幂等
         UIImageView *iv = (UIImageView *)[v viewWithTag:101];
-        if (iv) {
-            iv.frame = CGRectMake((WI_LEAD_PILL_W - WI_LEAD_ICON_W) / 2.0, 4, WI_LEAD_ICON_W, WI_LEAD_ICON_W);
-            WIApplyIconCorner(iv, "snap");   // 回药丸态补一次圆角（幂等，事件点一次，非每帧）
-        }
+        if (iv) iv.frame = CGRectMake((WI_LEAD_PILL_W - WI_LEAD_ICON_W) / 2.0, 4, WI_LEAD_ICON_W, WI_LEAD_ICON_W);
         UIView *dot = [v viewWithTag:102];
         if (dot) dot.frame = CGRectMake((WI_LEAD_PILL_W - 10.0) / 2.0, 11, 10, 10);
         UILabel *timeLb = (UILabel *)[v viewWithTag:104];
@@ -840,7 +797,6 @@ static UIView *WIBuildPillView(NSString *bid) {
     iv.image = WIIconForBID(bid);      // 只读缓存
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.clipsToBounds = YES;
-    WIApplyIconCorner(iv, "minimal");  // 副岛/minimal 图标圆角
     iv.tag = 101;
     [container addSubview:iv];
     WIRegisterIconSlot(bid, iv);
@@ -1247,7 +1203,6 @@ static void WILandEnsureWindow(void) {
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((WI_LAND_SIZE - 24.0) / 2.0, (WI_LAND_SIZE - 24.0) / 2.0, 24, 24)];
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.clipsToBounds = YES;
-    WIApplyIconCorner(iv, "land");     // 横屏岛图标圆角（与药丸同比例）
     UIView *dot = [[UIView alloc] initWithFrame:CGRectMake((WI_LAND_SIZE - 10.0) / 2.0, (WI_LAND_SIZE - 10.0) / 2.0, 10, 10)];
     dot.backgroundColor = [UIColor systemBlueColor];
     dot.layer.cornerRadius = 5;
@@ -1311,6 +1266,85 @@ static void WIUpdateLandscapeIsland(void) {
 
 // WIBundleIDOfRequest 已删（v1.2.22）：唯一调用方 banner hook 删除后成 dead code。
 // bulletin 路取 bid 走 bulletin.sectionID（见 BBServer hook）。
+
+// =====================================================================
+// v1.2.116 只读探针：药丸两侧缝隙到底由哪个值决定（不改任何行为）
+// ---------------------------------------------------------------------
+// 背景：药丸里"图标→胶囊左缘""数字→胶囊右缘"两侧都有空隙，而我们的内容本身已贴边
+// （图标 frame=(1,4,24,24) 段宽 26；数字 label 左对齐、段宽=数字实测宽）⇒ 空隙是框架给的。
+// 要动哪个值必须先知道真实数据，本探针只记录三样东西，返回值和行为一律原样：
+//   ① preferredEdgeOutsets... 的 ret / suggested / maximum 三组真值（每个 mode 只记一次）
+//   ② 药丸态下 leading / trailing 的实际 frame，以及两者父视图宽度 → 直接算出左缝隙/中间间距/右缝隙
+//   ③ 父视图向上 4 层的 class / frame / bounds / cornerRadius（看胶囊是哪一层、多宽）
+// 用法：装好 → 来一条通知 → 药丸出现 → 拉日志 grep PROBE-
+// =====================================================================
+typedef NSDirectionalEdgeInsets (*WIOutsetsProbeFn)(id, SEL, long long, NSDirectionalEdgeInsets, NSDirectionalEdgeInsets);
+static WIOutsetsProbeFn WIOrigOutsetsProbe = NULL;
+static BOOL WIOutsetsProbeDone = NO;
+
+static NSDirectionalEdgeInsets WIProbeOutsets(id self, SEL _cmd, long long mode,
+                                              NSDirectionalEdgeInsets sug, NSDirectionalEdgeInsets mx) {
+    NSDirectionalEdgeInsets r = WIOrigOutsetsProbe(self, _cmd, mode, sug, mx);
+    static BOOL seen[8] = {NO};
+    if (mode >= 0 && mode < 8 && !seen[mode]) {
+        seen[mode] = YES;
+        WILog(@"PROBE-OUTSETS mode=%lld ret(t=%.2f l=%.2f b=%.2f r=%.2f) sug(t=%.2f l=%.2f b=%.2f r=%.2f) max(t=%.2f l=%.2f b=%.2f r=%.2f)",
+              mode, r.top, r.leading, r.bottom, r.trailing,
+              sug.top, sug.leading, sug.bottom, sug.trailing,
+              mx.top, mx.leading, mx.bottom, mx.trailing);
+    }
+    return r;
+}
+
+static void WISetupOutsetsProbe(void) {
+    if (WIOutsetsProbeDone) return;
+    Class c = NSClassFromString(@"SBPrototypeAdvancedActivityElementViewProvider");
+    if (!c) return;
+    Method m5 = class_getInstanceMethod(c, NSSelectorFromString(@"preferredEdgeOutsetsForLayoutMode:suggestedOutsets:maximumOutsets:forTargetWithOverrider:isDefaultValue:"));
+    if (m5) {
+        WILog(@"PROBE-OUTSETS 5arg-exists enc=%s", method_getTypeEncoding(m5));
+    } else {
+        WILog(@"PROBE-OUTSETS 5arg-missing");
+    }
+    Method m = class_getInstanceMethod(c, NSSelectorFromString(@"preferredEdgeOutsetsForLayoutMode:suggestedOutsets:maximumOutsets:"));
+    if (!m) { WILog(@"PROBE-OUTSETS 3arg-missing"); return; }
+    WIOrigOutsetsProbe = (WIOutsetsProbeFn)method_setImplementation(m, (IMP)WIProbeOutsets);
+    WIOutsetsProbeDone = (WIOrigOutsetsProbe != NULL);
+    WILog(@"PROBE-OUTSETS 3arg-hook=%d", WIOutsetsProbeDone ? 1 : 0);
+}
+
+// 药丸态几何快照（主线程；每个 bid 只抓一次，避免日志爆炸）
+static void WIProbeGeomNow(NSString *why) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ WIProbeGeomNow(why); });
+        return;
+    }
+    UIView *lead = nil;
+    for (NSString *k in WILeadViews) { lead = WILeadViews[k]; if (lead) break; }
+    if (!lead) { WILog(@"PROBE-GEOM %@ no-lead", why); return; }
+    UIView *sup = lead.superview;
+    if (!sup) { WILog(@"PROBE-GEOM %@ no-super", why); return; }
+    UILabel *trail = (UILabel *)[sup viewWithTag:99];
+    CGFloat supW = sup.bounds.size.width;
+    CGFloat gapL = lead.frame.origin.x;
+    CGFloat gapR = trail ? (supW - CGRectGetMaxX(trail.frame)) : -1.0;
+    CGFloat gapM = trail ? (trail.frame.origin.x - CGRectGetMaxX(lead.frame)) : -1.0;
+    WILog(@"PROBE-GEOM %@ gapL=%.1f gapM=%.1f gapR=%.1f | lead=(%.1f,%.1f,%.1f,%.1f) trail=(%.1f,%.1f,%.1f,%.1f) supW=%.1f sup=%@",
+          why, gapL, gapM, gapR,
+          lead.frame.origin.x, lead.frame.origin.y, lead.frame.size.width, lead.frame.size.height,
+          trail ? trail.frame.origin.x : -1.0, trail ? trail.frame.origin.y : -1.0,
+          trail ? trail.frame.size.width : -1.0, trail ? trail.frame.size.height : -1.0,
+          supW, NSStringFromClass([sup class]));
+    UIView *p = sup;
+    for (int i = 0; i < 4 && p; i++) {
+        WILog(@"PROBE-GEOM up%d %@ frame=(%.1f,%.1f,%.1f,%.1f) bounds=(0,0,%.1f,%.1f) cr=%.1f clips=%d",
+              i, NSStringFromClass([p class]),
+              p.frame.origin.x, p.frame.origin.y, p.frame.size.width, p.frame.size.height,
+              p.bounds.size.width, p.bounds.size.height,
+              p.layer.cornerRadius, p.clipsToBounds ? 1 : 0);
+        p = p.superview;
+    }
+}
 
 // =====================================================================
 // Hook 原生原型 activity 元素类（v1.0.4 实测命中路径）
@@ -1396,6 +1430,16 @@ static void WIUpdateLandscapeIsland(void) {
             if (mode == 2 && reason == 1) {
                 WILog(@"NATIVE-EL pill UP bid=%@", bid);
                 WIFlushPendingPills();   // alert 收起/元素回归 → 待注册的常驻立刻上屏
+                // v1.2.116 探针：药丸上屏后 0.8s 抓一次几何（等框架布局稳定）；每个 bid 只抓一次
+                static NSMutableSet *sGeomDone = nil;
+                if (!sGeomDone) sGeomDone = [NSMutableSet set];
+                if (![sGeomDone containsObject:bid]) {
+                    [sGeomDone addObject:bid];
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        WIProbeGeomNow([NSString stringWithFormat:@"bid=%@", bid]);
+                    });
+                }
             } else if (mode == 0 && reason == 4) {
                 WILog(@"NATIVE-EL pill DOWN bid=%@", bid);
                 // v1.2.8（老板定档）：被压就不动它——alert 显示期（3-5s）结束后框架自然拉回，
@@ -2119,6 +2163,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIGateOpen = YES;   // v1.2.91：全部状态就绪 → 开闸（非 iOS16 在上方已 return，闸门保持关闭）
     WISetupNCHooks();   // v1.2.104：优先在装载期装（类已在则立即生效，否则 _addBulletin: 兜底再试）
     WIReadPrefs();
+    WISetupOutsetsProbe();   // v1.2.116：必须在 WIReadPrefs 之后（否则 WILog 开关还没读进来，日志会被自己吞掉）
     WILog(@"=== NotificationIslandPersist v%@ loaded, springboard pid=%d ===", WI_VERSION, getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landX=%.1f landY=%.1f logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
