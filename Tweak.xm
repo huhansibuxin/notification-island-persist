@@ -55,7 +55,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.99"
+#define WI_VERSION @"1.2.98"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -221,8 +221,8 @@ static void WIUpdateLandscapeIsland(void);   // v1.2.75 横屏常驻副岛（前
 // v1.2.75：横屏岛当前展示的 App（定义在文件前部——WICleanupPill 下屏清理路径在横屏模块之前）
 static NSString *WILandBid = nil;
 static NSString *WILandSlotBid = nil;        // v1.2.91：同 WILandBid 前移（下屏清理路径要摘槽）
-// v1.2.99 闸门标志：iOS16 恒置 YES；iOS17+ 由 %ctor 内运行期灵动岛能力探针 WIIsDIAvailable()
-// 决定——核心类/方法齐备才置 YES，缺失则保持 NO（惰性待命、零崩）。注册/通知入口据此判闸门。
+// v1.2.91 iOS16 闸门标志：%ctor 版本判定通过才置 YES。非 iOS16 时所有字典为空、
+// 本标志为 NO，注册/通知入口直接零动作（与"裸 return 不初始化"双保险，防 iOS17 安全模式）。
 static BOOL WIGateOpen = NO;
 
 // ---------- 跳转 App + 清零 ----------
@@ -1935,55 +1935,20 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 
 %end
 
-// v1.2.99：不受 logging 开关限制的启动日志——iOS17 适配后默认 logging=NO，仍需一条
-// "装载 + 能力探针结果"落到日志文件，让用户 SSH 一眼看到本版本在 iOS17 上开了闸还是惰性待命。
-static void WIBootLog(NSString *fmt, ...) {
-    va_list ap; va_start(ap, fmt);
-    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
-    va_end(ap);
-    NSString *line = [NSString stringWithFormat:@"[%@] [BOOT] %@\n", [NSDate date], msg];
-    dispatch_async(WILogQueue(), ^{
-        @try {
-            NSString *path = @"/var/mobile/Library/Logs/NotifIslandPersist.log";
-            NSFileManager *fm = [NSFileManager defaultManager];
-            if (![fm fileExistsAtPath:path]) {
-                NSString *dir = [path stringByDeletingLastPathComponent];
-                if (![fm fileExistsAtPath:dir]) [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-                [fm createFileAtPath:path contents:nil attributes:nil];
-            }
-            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
-            if (fh) { [fh seekToEndOfFile]; [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [fh closeFile]; }
-        } @catch (id e) {}
-    });
-}
-
-// v1.2.99：iOS17 适配——灵动岛能力运行期探针。任何核心类/方法缺失都返回 NO（惰性待命、绝不崩），
-// 全部齐备才允许开闸。类名漂移→NSClassFromString 返回 nil→注册入口跳过（零崩）；协议方法签名
-// 漂移→%hook 静默不命中→功能降级而非崩。这样 iOS17 从"装了=没装"变为"有能力才激活"。
-static BOOL WIIsDIAvailable(void) {
-    Class vc   = NSClassFromString(@"SBSystemApertureViewController");
-    Class win  = NSClassFromString(@"SBSystemApertureWindow");
-    Class prov = NSClassFromString(@"SBPrototypeAdvancedActivityElementViewProvider");
-    if (!vc || !win || !prov) {
-        WIBootLog(@"DI capability MISSING: vc=%@ win=%@ prov=%@", vc?@"ok":@"nil", win?@"ok":@"nil", prov?@"ok":@"nil");
-        return NO;
-    }
-    SEL reg = NSSelectorFromString(@"registerElement:");
-    if (![vc instancesRespondToSelector:reg]) {
-        WIBootLog(@"DI capability MISSING: SBSystemApertureViewController lacks registerElement:");
-        return NO;
-    }
-    SEL sz = NSSelectorFromString(@"sizeThatFitsSize:forProvidedView:inLayoutMode:");
-    if (![prov instancesRespondToSelector:sz]) {
-        WIBootLog(@"DI capability MISSING: provider lacks sizeThatFitsSize:forProvidedView:inLayoutMode:");
-        return NO;
-    }
-    WIBootLog(@"DI capability OK: SBSystemApertureViewController/Window + SBPrototypeAdvancedActivityElementViewProvider present");
-    return YES;
-}
-
 %ctor {
+    // v1.2.76 iOS 版本闸门（别人 iOS17 装了就安全模式的防护）：全套机制按 iOS16 私有体系实现
+    // （SBPrototypeAdvancedActivityElementViewProvider + registerElement:）。iOS17 上 aperture
+    // 框架协议已变——注册进去的裸 provider 实例会被框架调到它没实现的方法 → unrecognized
+    // selector → SB 启动即崩进安全模式。非 iOS16：完全不装配（装了=没装，绝不崩）。
+    // v1.2.91 双保险：除本 return 外，另设全局 WIGateOpen（下方状态就绪后才置 YES）——
+    // 注册/通知入口先判闸门；非 iOS16 时即便 Logos 对同名类装上了 hook 也只是空转，
+    // 绝不触碰系统状态（"装了=没装"名副其实）。
     NSOperatingSystemVersion wiOSV = [[NSProcessInfo processInfo] operatingSystemVersion];
+    if (wiOSV.majorVersion != 16) {
+        NSLog(@"[NIP] iOS %lld detected — tweak is iOS16-only, staying inert to avoid safe mode",
+              (long long)wiOSV.majorVersion);
+        return;
+    }
     // v1.2.1：极简 %ctor——只初始化字典（v1.2.0 在此装配 KVO/创建 watcher 实测疑似挂死 SB）
     WIElements   = [NSMutableDictionary dictionary];
     WIAssertions = [NSMutableDictionary dictionary];
@@ -1998,17 +1963,12 @@ static BOOL WIIsDIAvailable(void) {
     WILastSender = [NSMutableDictionary dictionary];  // v1.2.56 发送人
     WILeadViews = [NSMutableDictionary dictionary];   // v1.2.51 bid -> leading 容器登记（事件驱动同步用）
     WILastMsgTime = [NSMutableDictionary dictionary];
+    // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
-    // v1.2.99：弃用"非 iOS16 直接 return"硬闸门。iOS16 恒开；iOS17+ 看运行期灵动岛能力探针
-    // （类名漂移→NSClassFromString 返回 nil→注册入口跳过，零崩；协议方法签名漂移→%hook 静默
-    // 不命中→功能降级而非崩）。能力缺失则惰性待命并打 BOOT 日志，绝不触碰系统状态。
-    WIGateOpen = WIIsDIAvailable();
+    WIGateOpen = YES;   // v1.2.91：全部状态就绪 → 开闸（非 iOS16 在上方已 return，闸门保持关闭）
     WIReadPrefs();
-    WIBootLog(@"=== NotificationIslandPersist v%@ loaded, iOS %lld.%lld gateOpen=%d ===",
-              WI_VERSION, (long long)wiOSV.majorVersion, (long long)wiOSV.minorVersion, WIGateOpen);
-    if (WIGateOpen) {
-        WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landX=%.1f landY=%.1f logging=%d whitelist=%lu",
-              WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
-              WILandX, WILandY, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
-    }
+    WILog(@"=== NotificationIslandPersist v%@ loaded, springboard pid=%d ===", WI_VERSION, getpid());
+    WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landX=%.1f landY=%.1f logging=%d whitelist=%lu",
+          WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,
+          WILandX, WILandY, WIPrefLogging, (unsigned long)WIPersistentBIDs.count);
 }
