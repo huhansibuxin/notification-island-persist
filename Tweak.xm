@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.126
+// NotificationIslandPersist v1.2.127
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -57,7 +57,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.126"
+#define WI_VERSION @"1.2.127"
 
 // ---------- v1.2.124 全量优化总览（老板指令：探针全删 / 日志受门控 / 热路径精确命中 / 鲁棒性） ----------
 // ① 探针整体删除：v1.2.116~123 缝隙探针（PROBE-OUTSETS / PROBE-GEOM2 / WIProbeGeomNow /
@@ -2043,17 +2043,26 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
             // 元素是框架压制期拆的（非用户划掉），计数必须延续；2/1/3 = 药丸可见时消失 =
             // 用户划掉（已处理），维持"从 1 重计"原语义。快照在作废前取，作废清账后回填
             WIStateLock(); long long lm = WILastMode[bid] ? [WILastMode[bid] longLongValue] : 99; WIStateUnlock();   // v1.2.124：状态锁
-            BOOL keepCount = (lm == 0 || lm == -1);
-            WILog(@"STALE-DEAD on notif bid=%@ (view detached, lastMode=%lld), invalidate + re-register", bid, lm);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                @try {
-                    WIStateLock(); NSNumber *savedCount = keepCount ? WICounts[bid] : nil; WIStateUnlock();   // v1.2.124：状态锁
-                    WIInvalidatePill(bid);
+            // v1.2.127：lm==99 = 框架从未调度过本元素 = "注册后等呈现"的正常窗口
+            // （alert 显示期元素被压不上屏 / 框架尚未首次布局）。没上过屏的元素用户
+            // 无从划掉 ⇒ 绝不是死元素。旧版把 lm==99 一并判死：连发消息时"注册后
+            // 2s 内又来通知"必中（13:28:29 实锤两连发触发两轮无谓 invalidate+
+            // re-register，计数被清成 (null) 再重计；且 invalidate 与框架转场
+            // 竞态是 v1.2.45 SIGBUS 实锤过的崩点）。lm==99 落到下方 WIUpdatePill
+            // 等框架呈现（alert 收起 → setLayoutMode(2,1) → UP → flush 自然上屏）。
+            if (lm != 99) {
+                BOOL keepCount = (lm == 0 || lm == -1);
+                WILog(@"STALE-DEAD on notif bid=%@ (view detached, lastMode=%lld), invalidate + re-register", bid, lm);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    @try {
+                        WIStateLock(); NSNumber *savedCount = keepCount ? WICounts[bid] : nil; WIStateUnlock();   // v1.2.124：状态锁
+                        WIInvalidatePill(bid);
                     if (savedCount) { WIStateLock(); WICounts[bid] = savedCount; WIStateUnlock(); }   // v1.2.124：状态锁
                     WIRegisterPill(bid);
                 } @catch (id e) { WILog(@"STALE-DEAD re-register exception: %@", e); }
             });
-            return;
+                return;
+            }   // if (lm != 99)：lm==99 不判死，落到下方 WIUpdatePill 等框架呈现
         }
         dispatch_async(dispatch_get_main_queue(), ^{ WIUpdatePill(bid); });
         return;
