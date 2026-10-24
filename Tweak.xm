@@ -1836,7 +1836,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
                 else if ([lu isKindOfClass:[NSString class]] && [lu length]) launchURLStr = lu;
             }
             if ([launchURLStr length]) WILaunchURL[bid] = launchURLStr;
-            if ([ctx isKindOfClass:[NSDictionary class]]) WIContext[bid] = [ctx copy];   // v1.2.101：存 context 副本（copy 避免 bulletin 释放后野指针），供 B 方案透传
             // 诊断：打印 launchURL 与 context 键，判断 A 方案能否让微信/插件读到并跳私聊
             NSMutableString *ctxKeys = [NSMutableString string];
             id ctx = [bulletin valueForKey:@"context"];
@@ -1846,6 +1845,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
             WIDiagLog(@"BULLETIN-DIAG bid=%@ hasLaunchURL=%@ launchURL=%@ contextKeys=[%@]",
                       bid, [launchURLStr length] ? @"YES" : @"NO",
                       [launchURLStr length] ? launchURLStr : @"-", ctxKeys);
+            if ([ctx isKindOfClass:[NSDictionary class]]) WIContext[bid] = [ctx copy];   // v1.2.101：存 context 副本（copy 防野指针），供 B 方案点按透传
         } @catch (id e) { WIDiagLog(@"BULLETIN-DIAG exception: %@", e); }
         // v1.2.24：_addBulletin 回调在后台线程——药丸全部状态字典收口主线程
         // （v1.2.19 跨线程裸读实锤会安全模式，同类隐患在此根除）。这里只入队不等待，
