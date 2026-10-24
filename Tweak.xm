@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.116
+// NotificationIslandPersist v1.2.117
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -56,7 +56,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.116"
+#define WI_VERSION @"1.2.117"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -1314,30 +1314,54 @@ static void WISetupOutsetsProbe(void) {
 }
 
 // 药丸态几何快照（主线程；每个 bid 只抓一次，避免日志爆炸）
-static void WIProbeGeomNow(NSString *why) {
+static void WIProbeGeomNow(NSString *why, NSString *bid) {
     if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{ WIProbeGeomNow(why); });
+        dispatch_async(dispatch_get_main_queue(), ^{ WIProbeGeomNow(why, bid); });
         return;
     }
-    UIView *lead = nil;
-    for (NSString *k in WILeadViews) { lead = WILeadViews[k]; if (lead) break; }
+    UIView *lead = bid ? WILeadViews[bid] : nil;
+    if (!lead) { for (NSString *k in WILeadViews) { lead = WILeadViews[k]; if (lead) break; } }
     if (!lead) { WILog(@"PROBE-GEOM %@ no-lead", why); return; }
     UIView *sup = lead.superview;
     if (!sup) { WILog(@"PROBE-GEOM %@ no-super", why); return; }
-    UILabel *trail = (UILabel *)[sup viewWithTag:99];
-    CGFloat supW = sup.bounds.size.width;
-    CGFloat gapL = lead.frame.origin.x;
-    CGFloat gapR = trail ? (supW - CGRectGetMaxX(trail.frame)) : -1.0;
-    CGFloat gapM = trail ? (trail.frame.origin.x - CGRectGetMaxX(lead.frame)) : -1.0;
-    WILog(@"PROBE-GEOM %@ gapL=%.1f gapM=%.1f gapR=%.1f | lead=(%.1f,%.1f,%.1f,%.1f) trail=(%.1f,%.1f,%.1f,%.1f) supW=%.1f sup=%@",
-          why, gapL, gapM, gapR,
-          lead.frame.origin.x, lead.frame.origin.y, lead.frame.size.width, lead.frame.size.height,
-          trail ? trail.frame.origin.x : -1.0, trail ? trail.frame.origin.y : -1.0,
-          trail ? trail.frame.size.width : -1.0, trail ? trail.frame.size.height : -1.0,
-          supW, NSStringFromClass([sup class]));
+    // v1.2.117：v1.2.116 的 trail 用 viewWithTag:99 抓到了 minimal 里的同名 label（撞车），
+    // 这一版改成「枚举父视图全部子视图 + 全部换到 window 坐标」，不再靠猜 tag。
+    UIView *pill = bid ? WIPillViews[bid] : nil;
+    // 找胶囊内容视图（带圆角那一层）
+    UIView *caps = sup;
+    for (int i = 0; i < 6 && caps; i++) {
+        if (caps.layer.cornerRadius > 0.5) break;
+        caps = caps.superview;
+    }
+    CGRect leadWin = [lead convertRect:lead.bounds toView:nil];
+    CGRect supWin  = [sup convertRect:sup.bounds toView:nil];
+    CGRect capsWin = caps ? [caps convertRect:caps.bounds toView:nil] : CGRectZero;
+    WILog(@"PROBE-GEOM2 %@ supW=%.1f capsW=%.1f | leadWin=(%.1f,%.1f,%.1f,%.1f) supWin=(%.1f,%.1f,%.1f,%.1f) capsWin=(%.1f,%.1f,%.1f,%.1f) | gapLeftToCaps=%.1f caps=%@ cr=%.1f",
+          why, sup.bounds.size.width, caps ? caps.bounds.size.width : -1.0,
+          leadWin.origin.x, leadWin.origin.y, leadWin.size.width, leadWin.size.height,
+          supWin.origin.x, supWin.origin.y, supWin.size.width, supWin.size.height,
+          capsWin.origin.x, capsWin.origin.y, capsWin.size.width, capsWin.size.height,
+          caps ? (leadWin.origin.x - capsWin.origin.x) : -1.0,
+          caps ? NSStringFromClass([caps class]) : @"-", caps ? caps.layer.cornerRadius : -1.0);
+    // 父视图的全部子视图（class / tag / 局部 frame / window frame）
+    for (UIView *sv in sup.subviews) {
+        CGRect r = [sv convertRect:sv.bounds toView:nil];
+        WILog(@"PROBE-GEOM2 sub %@ tag=%ld frame=(%.1f,%.1f,%.1f,%.1f) win=(%.1f,%.1f,%.1f,%.1f) rightGapToCaps=%.1f",
+              NSStringFromClass([sv class]), (long)sv.tag,
+              sv.frame.origin.x, sv.frame.origin.y, sv.frame.size.width, sv.frame.size.height,
+              r.origin.x, r.origin.y, r.size.width, r.size.height,
+              caps ? (CGRectGetMaxX(capsWin) - CGRectGetMaxX(r)) : -1.0);
+    }
+    if (pill) {
+        CGRect pw = [pill convertRect:pill.bounds toView:nil];
+        WILog(@"PROBE-GEOM2 minimal frame=(%.1f,%.1f,%.1f,%.1f) win=(%.1f,%.1f,%.1f,%.1f) sup=%@",
+              pill.frame.origin.x, pill.frame.origin.y, pill.frame.size.width, pill.frame.size.height,
+              pw.origin.x, pw.origin.y, pw.size.width, pw.size.height,
+              NSStringFromClass([pill.superview class]));
+    }
     UIView *p = sup;
     for (int i = 0; i < 4 && p; i++) {
-        WILog(@"PROBE-GEOM up%d %@ frame=(%.1f,%.1f,%.1f,%.1f) bounds=(0,0,%.1f,%.1f) cr=%.1f clips=%d",
+        WILog(@"PROBE-GEOM2 up%d %@ frame=(%.1f,%.1f,%.1f,%.1f) bounds=(0,0,%.1f,%.1f) cr=%.1f clips=%d",
               i, NSStringFromClass([p class]),
               p.frame.origin.x, p.frame.origin.y, p.frame.size.width, p.frame.size.height,
               p.bounds.size.width, p.bounds.size.height,
@@ -1437,7 +1461,7 @@ static void WIProbeGeomNow(NSString *why) {
                     [sGeomDone addObject:bid];
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
                                    dispatch_get_main_queue(), ^{
-                        WIProbeGeomNow([NSString stringWithFormat:@"bid=%@", bid]);
+                        WIProbeGeomNow([NSString stringWithFormat:@"bid=%@", bid], bid);
                     });
                 }
             } else if (mode == 0 && reason == 4) {
