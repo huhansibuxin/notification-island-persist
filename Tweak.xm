@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.104
+// NotificationIslandPersist v1.2.105
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -49,13 +49,14 @@
 #import <objc/message.h>
 #include <unistd.h>
 #include <math.h>
+#include <os/lock.h>
 
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
 #pragma clang diagnostic ignored "-Wundeclared-selector"
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.104"
+#define WI_VERSION @"1.2.105"
 
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
@@ -117,231 +118,130 @@ static void WILog(NSString *fmt, ...) {
     });
 }
 
-static id WITrySel(id obj, NSString *selName);   // v1.2.100 前声明：定义在 220 行，WIOpenURL 提前复用
-// v1.2.100：常开诊断日志（不受 WIPrefLogging 开关限制）——抓通知 launchURL/context 键，验证方案 A/B。
-// v1.2.102：改写独立文件 NotifIslandPersist.diag.log——原与 WILog 抢同一文件句柄（NSFileHandle 常驻 sFH
-// 争用）导致诊断静默丢弃；独立文件每次 fopen("a") 追加，无竞争，rm 后下次自动重建。
-static void WIDiagLog(NSString *fmt, ...) {
-    va_list ap; va_start(ap, fmt);
-    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
-    va_end(ap);
-    NSString *line = [NSString stringWithFormat:@"[%@] [DIAG] %@\n", [NSDate date], msg];
-    @try {
-        NSString *path = @"/var/mobile/Library/Logs/NotifIslandPersist.diag.log";
-        NSString *dir = [path stringByDeletingLastPathComponent];
-        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-        const char *cpath = [path fileSystemRepresentation];
-        FILE *f = fopen(cpath, "a");
-        if (f) {
-            const char *cstr = [line UTF8String];
-            fwrite(cstr, 1, strlen(cstr), f);
-            fclose(f);
-        }
-    } @catch (id e) {}
-}
+static id WITrySel(id obj, NSString *selName);   // 前声明：定义在下方，部分助手函数提前复用
 
-// v1.2.100：点按深链——优先用通知自带的 launchURL 打开（让微信/其它插件读到并跳对应私聊），
-// 为空/失败则回退原 bundleID 启动。SpringBoard 上下文用 LSApplicationWorkspace.openURL: 最稳。
-static void WIOpenURL(NSURL *url) {
-    if (!url || ![[url absoluteString] length]) return;
-    id ws = WITrySel(NSClassFromString(@"LSApplicationWorkspace"), @"defaultWorkspace");
-    SEL os = NSSelectorFromString(@"openURL:");
-    if (ws && [ws respondsToSelector:os]) {
-        @try {
-            NSMethodSignature *sg = [ws methodSignatureForSelector:os];
-            if (sg) {
-                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
-                [inv setTarget:ws]; [inv setSelector:os]; [inv setArgument:&url atIndex:2];
-                [inv invoke];
-                WIDiagLog(@"OPENURL-OK via=LSApplicationWorkspace url=%@", [url absoluteString]);
-                return;
-            }
-        } @catch (id e) { WIDiagLog(@"OPENURL-FAIL via=LSApplicationWorkspace url=%@ err=%@", [url absoluteString], e); }
-    }
-    @try { [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil]; WIDiagLog(@"OPENURL-OK via=UIApplication url=%@", [url absoluteString]); }
-    @catch (id e) { WIDiagLog(@"OPENURL-FAIL via=UIApplication url=%@", [url absoluteString], e); }
-}
+// v1.2.105：NCNotificationRequest / NCNotificationAction 编译期最小声明。
+// 系统头里没有这两个私有类（dump 实锤真名），这里只声明用到的三个方法——
+// 直连调用，不再用 NSInvocation/KVC/performSelector 绕路。
+@interface NCNotificationAction : NSObject
+- (id)actionRunner;
+@end
 
-// ---------- v1.2.104：原生 NCNotificationRequest 缓存 ----------
-// 为什么不再"查现存请求"：系统没有按 sectionID 取现存请求的 getter——
-// notificationsLoadedForSectionIdentifier: 是"通知已加载"的回调，实测 reqCount=0（1.2.103 实机日志）。
-// 做法：请求流经 NCNotificationDispatcher 时把对象抓住（强引用），点按时用这个真对象执行 defaultAction。
-static NSMutableDictionary<NSString *, id> *WIRequests = nil;   // v1.2.104 sectionID -> NCNotificationRequest
+@interface NCNotificationRequest : NSObject
+- (NSString *)sectionIdentifier;
+- (id)defaultAction;
+@end
+
+// ---------- 点按跳私聊：原生 NCNotificationAction 缓存 ----------
+// 为什么必须缓存：系统没有"按 sectionID 查现存通知请求"的入口——
+//   · notificationsLoadedForSectionIdentifier: 是"通知已加载"回调，实测恒回 0（1.2.103 实机）；
+//   · NCNotificationStore 不存在；
+//   · banner / alertQueue 只在展示期持有请求，而我们的常驻岛恰恰是在 banner 被系统收回之后才存在，
+//     点按那一刻系统里已经没有可查对象。
+// 所以在请求流经 NCNotificationDispatcher 时抓住 defaultAction（1.2.104 实测每次都拿到
+// NCBulletinActionRunner），点按时用它执行——那就是原生点按本身。
+//
+// 开销：钩子只在"通知到达"事件触发（非每帧），每次仅「读 sectionIdentifier + 读 defaultAction
+// + 加锁写一个字典槽」，无 IO、无主线程投递；点按时一次 NSInvocation + 一行诊断。
+static NSMutableDictionary<NSString *, id> *WIActions = nil;   // v1.2.105 sectionID -> NCNotificationAction
+static os_unfair_lock WIActionsLock = OS_UNFAIR_LOCK_INIT;
 static IMP WIOrigPostReq = NULL;
 static IMP WIOrigWillPresent = NULL;
 static IMP WIOrigWillPresentSup = NULL;
 static BOOL WIReqHookDone = NO;
 
-static void WICacheIncomingRequest(id req) {
+static void WICacheActionForRequest(id req) {
     @try {
         if (!req) return;
-        id sid = WITrySel(req, @"sectionIdentifier");
+        NCNotificationRequest *r = (NCNotificationRequest *)req;
+        NSString *sid = [r sectionIdentifier];
         if (![sid isKindOfClass:[NSString class]] || ![sid length]) return;
-        NSString *sidCopy = [sid copy];
-        // 铁律：全局状态字典一律收口主线程（dispatcher 钩子在后台队列回调）
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!WIRequests) WIRequests = [NSMutableDictionary dictionary];
-            WIRequests[sidCopy] = req;   // 强引用：系统回收后我们仍持有 action（runner）
-        });
+        id action = [r defaultAction];
+        if (!action) return;
+        NSString *k = [sid copy];
+        os_unfair_lock_lock(&WIActionsLock);
+        if (!WIActions) WIActions = [NSMutableDictionary dictionary];
+        WIActions[k] = action;   // 强引用（runner 内部持有 bulletin+observer）；同 section 覆盖为最新
+        os_unfair_lock_unlock(&WIActionsLock);
     } @catch (id e) {}
 }
 
+static id WICachedAction(NSString *sid) {
+    if (![sid length]) return nil;
+    os_unfair_lock_lock(&WIActionsLock);
+    id a = WIActions[sid];
+    os_unfair_lock_unlock(&WIActionsLock);
+    return a;
+}
+
+// 三个抓取点各自只打一次"首次命中"标记（不是每条通知都写盘）——用来确认哪条路径实际在跑。
+static void WIReqHookTag(int which) {
+    static BOOL seen[3] = {NO, NO, NO};
+    if (which < 0 || which > 2) return;
+    if (seen[which]) return;
+    seen[which] = YES;
+    WIDiagLog(@"NC-CAP first=%s", which == 0 ? "postNotificationWithRequest:" :
+              (which == 1 ? "willPresentNotificationRequest:" : "willPresentNotificationRequest:suppressAlerts:"));
+}
+
 static id WIHookPostReq(id self, SEL _cmd, id req) {
-    WICacheIncomingRequest(req);
+    WICacheActionForRequest(req); WIReqHookTag(0);
     return WIOrigPostReq ? ((id (*)(id, SEL, id))WIOrigPostReq)(self, _cmd, req) : nil;
 }
 static id WIHookWillPresent(id self, SEL _cmd, id dest, id req) {
-    WICacheIncomingRequest(req);
+    WICacheActionForRequest(req); WIReqHookTag(1);
     return WIOrigWillPresent ? ((id (*)(id, SEL, id, id))WIOrigWillPresent)(self, _cmd, dest, req) : nil;
 }
 static id WIHookWillPresentSup(id self, SEL _cmd, id dest, id req, BOOL sup) {
-    WICacheIncomingRequest(req);
+    WICacheActionForRequest(req); WIReqHookTag(2);
     return WIOrigWillPresentSup ? ((id (*)(id, SEL, id, id, BOOL))WIOrigWillPresentSup)(self, _cmd, dest, req, sup) : nil;
 }
 
-// 钩子安装：只在类存在时装（NSClassFromString 判定），装成功一次即止。
-// 由 %ctor 与 _addBulletin: 双入口调用（都是事件驱动，无轮询）。
+// 钩子安装：类存在才装，装成功一次即止。由 %ctor 与 _addBulletin: 双入口调用（事件驱动，无轮询）。
 static void WISetupNCHooks(void) {
     if (WIReqHookDone) return;
     Class c = NSClassFromString(@"NCNotificationDispatcher");
     if (!c) return;
     int n = 0;
-    SEL s1 = NSSelectorFromString(@"postNotificationWithRequest:");
-    Method m1 = class_getInstanceMethod(c, s1);
+    Method m1 = class_getInstanceMethod(c, NSSelectorFromString(@"postNotificationWithRequest:"));
     if (m1) { WIOrigPostReq = method_setImplementation(m1, (IMP)WIHookPostReq); n++; }
-    SEL s2 = NSSelectorFromString(@"destination:willPresentNotificationRequest:");
-    Method m2 = class_getInstanceMethod(c, s2);
+    Method m2 = class_getInstanceMethod(c, NSSelectorFromString(@"destination:willPresentNotificationRequest:"));
     if (m2) { WIOrigWillPresent = method_setImplementation(m2, (IMP)WIHookWillPresent); n++; }
-    SEL s3 = NSSelectorFromString(@"destination:willPresentNotificationRequest:suppressAlerts:");
-    Method m3 = class_getInstanceMethod(c, s3);
+    Method m3 = class_getInstanceMethod(c, NSSelectorFromString(@"destination:willPresentNotificationRequest:suppressAlerts:"));
     if (m3) { WIOrigWillPresentSup = method_setImplementation(m3, (IMP)WIHookWillPresentSup); n++; }
     WIReqHookDone = (n > 0);
     WIDiagLog(@"NC-HOOK installed=%d count=%d", WIReqHookDone ? 1 : 0, n);
 }
 
-// v1.2.104：方案 B（修正版）——点按时走系统原生通知的"执行默认动作"通道。
-// 链路（本地 iOS16 运行时 dump 实锤）：
-//   [UIApplication sharedApplication] 即 SpringBoard : UISystemShellApplication
-//   → -notificationDispatcher (SBNCNotificationDispatcher)
-//   → -dispatcher (NCNotificationDispatcher) / -dispatcherDelegate (SBNCNotificationDispatcherDelegate)
-//   → -notificationsLoadedForSectionIdentifier: 取 NCNotificationRequest
-//   → request.defaultAction (NCNotificationAction)
-//   → [dispatcher destination:executeAction:forNotificationRequest:requestAuthentication:withParameters:completion:]
-//     内部即原生点按同款 launchForegroundApplicationForAction:，微信收到 UNNotificationResponse 自己跳私聊。
-// 全程 respondsToSelector 探测 + 诊断 + 失败 return NO（调用方回退 A/冷启动），零崩零回归。
+// 点按：用缓存的原生 action 执行 → 等同原生点按（App 收到通知响应自己跳对应会话）。
+// YES = 已交给系统（调用方不要再冷启动 App）；NO = 没有可用 action（调用方回退 WILaunchApp）。
 static BOOL WIActivateNativeNotification(NSString *bid) {
     if (![bid length]) return NO;
     @try {
-        // 1) SpringBoard 实例（UIApplication 子类）→ 通知调度器
-        id sb = [UIApplication sharedApplication];
-        SEL ndSel = @selector(notificationDispatcher);
-        if (![sb respondsToSelector:ndSel]) {
-            WIDiagLog(@"NATIV-ACT no-sbApi bid=%@ sb=%@", bid, NSStringFromClass([sb class]));
+        NCNotificationAction *action = (NCNotificationAction *)WICachedAction(bid);
+        if (!action) { WIDiagLog(@"TAP-NATIVE no-action bid=%@", bid); return NO; }
+        id runner = [action actionRunner];
+        if (!runner) { WIDiagLog(@"TAP-NATIVE no-runner bid=%@ action=%@", bid, NSStringFromClass([action class])); return NO; }
+        SEL runSel = NSSelectorFromString(@"executeAction:fromOrigin:endpoint:withParameters:completion:");
+        if (![runner respondsToSelector:runSel]) {
+            WIDiagLog(@"TAP-NATIVE no-runSel runner=%@", NSStringFromClass([runner class]));
             return NO;
         }
-        id sbDisp = [sb performSelector:ndSel];
-        if (!sbDisp) { WIDiagLog(@"NATIV-ACT no-sbDisp bid=%@", bid); return NO; }
-        id ncDisp  = [sbDisp respondsToSelector:@selector(dispatcher)] ? [sbDisp performSelector:@selector(dispatcher)] : nil;
-        id delegate= [sbDisp respondsToSelector:@selector(dispatcherDelegate)] ? [sbDisp performSelector:@selector(dispatcherDelegate)] : nil;
-        WIDiagLog(@"NATIV-ACT bid=%@ sbDisp=%@ ncDisp=%@ delegate=%@", bid,
-                  NSStringFromClass([sbDisp class]),
-                  ncDisp ? NSStringFromClass([ncDisp class]) : @"-",
-                  delegate ? NSStringFromClass([delegate class]) : @"-");
-        if (!ncDisp) { WIDiagLog(@"NATIV-ACT no-ncDisp bid=%@", bid); return NO; }
-
-        // 2) 取请求：v1.2.104 优先用通知到达时缓存的真对象（系统没有"查现存请求"的 getter）
-        id req = WIRequests[bid];
-        if (req) {
-            WIDiagLog(@"NATIV-ACT reqSource=cache req=%@", NSStringFromClass([req class]));
-        } else {
-            NSArray *reqs = nil;
-            SEL rqSel = @selector(notificationsLoadedForSectionIdentifier:);
-            if ([ncDisp respondsToSelector:rqSel]) reqs = [ncDisp performSelector:rqSel withObject:bid];
-            BOOL isArr = [reqs isKindOfClass:[NSArray class]];
-            WIDiagLog(@"NATIV-ACT reqSource=getter reqCount=%lu", (unsigned long)(isArr ? [reqs count] : 0));
-            if (isArr) {
-                for (id r in reqs) {
-                    NSString *sid = [r respondsToSelector:@selector(sectionIdentifier)] ? [r sectionIdentifier] : nil;
-                    if (sid && [sid isEqualToString:bid]) { req = r; break; }
-                }
-            }
-        }
-        if (!req) { WIDiagLog(@"NATIV-ACT no-req bid=%@", bid); return NO; }
-        id action = [req respondsToSelector:@selector(defaultAction)] ? [req performSelector:@selector(defaultAction)] : nil;
-        WIDiagLog(@"NATIV-ACT req=%@ action=%@", NSStringFromClass([req class]), action ? @"YES" : @"NO");
-
-        // 3a) v1.2.104：最直接的路——action 自带的 runner 执行（原生点按就是它；
-        //     NCBulletinActionRunner 内部持有 bulletin+observer，把响应回给 App）
-        id runner = [action respondsToSelector:@selector(actionRunner)] ? [action performSelector:@selector(actionRunner)] : nil;
-        SEL runSel = NSSelectorFromString(@"executeAction:fromOrigin:endpoint:withParameters:completion:");
-        WIDiagLog(@"NATIV-ACT runner=%@", runner ? NSStringFromClass([runner class]) : @"-");
-        if (runner && [runner respondsToSelector:runSel]) {
-            NSMethodSignature *sg = [runner methodSignatureForSelector:runSel];
-            if (sg) {
-                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
-                [inv setTarget:runner]; [inv setSelector:runSel];
-                id origin = nil, endpoint = nil, params = nil, completion = nil;
-                [inv setArgument:&action   atIndex:2];
-                [inv setArgument:&origin   atIndex:3];
-                [inv setArgument:&endpoint atIndex:4];
-                [inv setArgument:&params   atIndex:5];
-                [inv setArgument:&completion atIndex:6];
-                [inv invoke];
-                WIDiagLog(@"NATIV-ACT executed(runner) bid=%@", bid);
-                return YES;
-            }
-        }
-
-        // 3) 目的地（banner 优先，其次通知中心/锁屏）
-        id dest = nil;
-        for (NSString *s in @[@"bannerDestination", @"notificationCenterDestination", @"dashBoardDestination"]) {
-            SEL ds = NSSelectorFromString(s);
-            if ([sbDisp respondsToSelector:ds]) { id d = [sbDisp performSelector:ds]; if (d) { dest = d; break; } }
-        }
-        if (!dest && [delegate respondsToSelector:@selector(bannerDestination)])
-            dest = [delegate performSelector:@selector(bannerDestination)];
-        WIDiagLog(@"NATIV-ACT dest=%@", dest ? NSStringFromClass([dest class]) : @"-");
-
-        // 4a) 正规漏斗：dispatcher 执行默认动作（内部触发 delegate 前台启动）
-        SEL exSel = @selector(destination:executeAction:forNotificationRequest:requestAuthentication:withParameters:completion:);
-        if (action && [ncDisp respondsToSelector:exSel]) {
-            NSMethodSignature *sg = [ncDisp methodSignatureForSelector:exSel];
-            if (sg) {
-                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
-                [inv setTarget:ncDisp]; [inv setSelector:exSel];
-                [inv setArgument:&dest   atIndex:2];
-                [inv setArgument:&action atIndex:3];
-                [inv setArgument:&req    atIndex:4];
-                id auth = nil;       [inv setArgument:&auth       atIndex:5];
-                id params = nil;     [inv setArgument:&params     atIndex:6];
-                id completion = nil; [inv setArgument:&completion atIndex:7];
-                [inv invoke];
-                WIDiagLog(@"NATIV-ACT executed(executeAction) bid=%@", bid);
-                return YES;
-            }
-        }
-        // 4b) 兜底：直接调 delegate 的前台启动（原生点按最终落点）
-        SEL fgSel = @selector(dispatcher:launchForegroundApplicationForAction:notificationRequest:fromDestination:withParameters:);
-        if (action && [delegate respondsToSelector:fgSel]) {
-            NSMethodSignature *sg = [delegate methodSignatureForSelector:fgSel];
-            if (sg) {
-                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
-                [inv setTarget:delegate]; [inv setSelector:fgSel];
-                [inv setArgument:&ncDisp atIndex:2];
-                [inv setArgument:&action atIndex:3];
-                [inv setArgument:&req    atIndex:4];
-                [inv setArgument:&dest   atIndex:5];
-                id params = nil; [inv setArgument:&params atIndex:6];
-                [inv invoke];
-                WIDiagLog(@"NATIV-ACT executed(delegateFG) bid=%@", bid);
-                return YES;
-            }
-        }
-        WIDiagLog(@"NATIV-ACT no-exec-win bid=%@ action=%@ delegate=%@", bid,
-                  action ? @"Y" : @"N", delegate ? @"Y" : @"N");
-        return NO;
+        NSMethodSignature *sg = [runner methodSignatureForSelector:runSel];
+        if (!sg) { WIDiagLog(@"TAP-NATIVE no-sig runner=%@", NSStringFromClass([runner class])); return NO; }
+        NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sg];
+        [inv setTarget:runner]; [inv setSelector:runSel];
+        id origin = nil, endpoint = nil, params = nil, completion = nil;
+        [inv setArgument:&action     atIndex:2];
+        [inv setArgument:&origin     atIndex:3];
+        [inv setArgument:&endpoint   atIndex:4];
+        [inv setArgument:&params     atIndex:5];
+        [inv setArgument:&completion atIndex:6];
+        [inv invoke];
+        WIDiagLog(@"TAP-NATIVE executed bid=%@ runner=%@", bid, NSStringFromClass([runner class]));
+        return YES;
     } @catch (id e) {
-        WIDiagLog(@"NATIV-ACT exception bid=%@ err=%@", bid, e);
+        WIDiagLog(@"TAP-NATIVE exception bid=%@ err=%@", bid, e);
         return NO;
     }
 }
@@ -528,8 +428,6 @@ static NSMutableSet<NSString *> *WIFailedBIDs = nil; // v1.2.24：图标获取�
 static NSMutableDictionary<NSString *, NSString *> *WILastMsg = nil;      // bid -> 最后一条消息内容
 static NSMutableDictionary<NSString *, NSDate *> *WILastMsgTime = nil;   // bid -> 最后一条消息到达时间
 static NSMutableDictionary<NSString *, NSString *> *WILastSender = nil;  // v1.2.56 bid -> 发送人（BBContent.title）
-static NSMutableDictionary<NSString *, NSString *> *WILaunchURL = nil;   // v1.2.100 bid -> defaultAction.launchURL（点按深链跳私聊用）
-static NSMutableDictionary<NSString *, NSDictionary *> *WIContext = nil;   // v1.2.101 bid -> bulletin.context（push userInfo 副本，B 方案点按透传给 App 跳私聊）
 
 // 把某个 UIImageView 登记到 bid 的槽位（主线程调用）
 static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
@@ -1316,12 +1214,8 @@ static void WILandEnsureWindow(void) {
         NSString *b = WILandBid;
         if (!b) return;
         WIInvalidatePill(b);    // 竖屏同款顺序（v1.2.21 竞态铁律：先 invalidate 再 launch）
-        // v1.2.102：方案 B 优先——激活系统原生通知请求（微信自己跳私聊）；失败回退 A/冷启动
-        if (!WIActivateNativeNotification(b)) {
-            NSString *lu = WILaunchURL[b];
-            if ([lu length]) { WIDiagLog(@"TAP-DEEPLINK(Land) bid=%@ url=%@", b, lu); WIOpenURL([NSURL URLWithString:lu]); }
-            else { WILaunchApp(b); }
-        }
+        // v1.2.105：只走原生 actionRunner（1.2.104 实测唯一命中链）；拿不到 action 才冷启动兜底
+        if (!WIActivateNativeNotification(b)) WILaunchApp(b);
         WILandHide();
     };
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((WI_LAND_SIZE - 24.0) / 2.0, (WI_LAND_SIZE - 24.0) / 2.0, 24, 24)];
@@ -1669,12 +1563,8 @@ static void WIUpdateLandscapeIsland(void) {
             // 反过来时 launch 在后台队列与 invalidate 同时动框架 assertion 体系，
             // v1.2.20 实机 12:53:04 点药丸后安全模式（launched via 未打出 = 崩在竞态窗口）
             WIInvalidatePill(bid);
-            // v1.2.102：方案 B 优先——激活系统原生通知请求（微信自己跳私聊）；失败回退 A/冷启动
-            if (!WIActivateNativeNotification(bid)) {
-                NSString *lu = WILaunchURL[bid];
-                if ([lu length]) { WIDiagLog(@"TAP-DEEPLINK(Portrait) bid=%@ url=%@", bid, lu); WIOpenURL([NSURL URLWithString:lu]); }
-                else { WILaunchApp(bid); }
-            }
+            // v1.2.105：只走原生 actionRunner（1.2.104 实测唯一命中链）；拿不到 action 才冷启动兜底
+            if (!WIActivateNativeNotification(bid)) WILaunchApp(bid);
         });
         return YES;
     }
@@ -2000,7 +1890,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         // 取到图，但每条通知都要多走 primaryAttachment KVC + 主线程登记，属纯空消 CPU。
         NSString *msgText = nil;
         NSString *senderText = nil;   // v1.2.56：发送人（BBContent.title，微信=发送人昵称）
-        NSString *launchURLStr = nil; // v1.2.100：defaultAction.launchURL（点按深链用）
         @try {
             id content = [bulletin valueForKey:@"content"];
             if (content) {
@@ -2011,26 +1900,9 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
                 if (!msgText && senderText) msgText = senderText;  // 无正文时标题兜底（原逻辑）
             }
         } @catch (id e) {}
-        // v1.2.100：抓取 defaultAction.launchURL + context 键（点按深链跳私聊 + 诊断）
-        @try {
-            id defAct = [bulletin valueForKey:@"defaultAction"];
-            if (defAct) {
-                id lu = [defAct valueForKey:@"launchURL"];
-                if ([lu isKindOfClass:[NSURL class]]) launchURLStr = [lu absoluteString];
-                else if ([lu isKindOfClass:[NSString class]] && [lu length]) launchURLStr = lu;
-            }
-            if ([launchURLStr length]) WILaunchURL[bid] = launchURLStr;
-            // 诊断：打印 launchURL 与 context 键，判断 A 方案能否让微信/插件读到并跳私聊
-            NSMutableString *ctxKeys = [NSMutableString string];
-            id ctx = [bulletin valueForKey:@"context"];
-            if ([ctx isKindOfClass:[NSDictionary class]]) {
-                for (id k in (NSDictionary *)ctx) { [ctxKeys appendFormat:@"%@,", k]; }
-            }
-            WIDiagLog(@"BULLETIN-DIAG bid=%@ hasLaunchURL=%@ launchURL=%@ contextKeys=[%@]",
-                      bid, [launchURLStr length] ? @"YES" : @"NO",
-                      [launchURLStr length] ? launchURLStr : @"-", ctxKeys);
-            if ([ctx isKindOfClass:[NSDictionary class]]) WIContext[bid] = [ctx copy];   // v1.2.101：存 context 副本（copy 防野指针），供 B 方案点按透传
-        } @catch (id e) { WIDiagLog(@"BULLETIN-DIAG exception: %@", e); }
+        // v1.2.105：这里原有的 defaultAction.launchURL / bulletin.context 抓取整段删除——
+        // 实机日志证明所有 App（含微信）都是 hasLaunchURL=NO，方案 A（深链）从未生效；
+        // 点按跳私聊改走 WIActivateNativeNotification（原生 actionRunner）。
         // v1.2.24：_addBulletin 回调在后台线程——药丸全部状态字典收口主线程
         // （v1.2.19 跨线程裸读实锤会安全模式，同类隐患在此根除）。这里只入队不等待，
         // 主线程做的都是字典操作+入队，毫秒级，不卡 SB。
@@ -2215,8 +2087,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WILastSender = [NSMutableDictionary dictionary];  // v1.2.56 发送人
     WILeadViews = [NSMutableDictionary dictionary];   // v1.2.51 bid -> leading 容器登记（事件驱动同步用）
     WILastMsgTime = [NSMutableDictionary dictionary];
-    WILaunchURL  = [NSMutableDictionary dictionary];   // v1.2.100 点按深链 launchURL 登记表
-    WIContext   = [NSMutableDictionary dictionary];   // v1.2.101 通知 context 副本（B 方案点按透传）
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIGateOpen = YES;   // v1.2.91：全部状态就绪 → 开闸（非 iOS16 在上方已 return，闸门保持关闭）
