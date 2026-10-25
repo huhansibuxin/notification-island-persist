@@ -269,6 +269,12 @@ static unsigned long long WIActionFieldULL(id action, NSString *key) {
     @catch (id e) { return 0; }
 }
 
+// v1.2.129 探针前向声明：本函数（248 行起）排在状态区（锁，290 行）之前，先用后声明。
+// ⚠️ WILastTapTime 的定义就在此（494 行原声明处已删）——static 变量只此一个定义，勿再挪。
+static void WIStateLock(void);
+static void WIStateUnlock(void);
+static NSMutableDictionary<NSString *, NSDate *> *WILastTapTime = nil;
+
 // 点按：用缓存的原生 action 执行 → 等同原生点按（App 收到通知响应自己跳对应会话）。
 // YES = 已交给系统（调用方不要再冷启动 App）；NO = 没有可用 action（调用方回退 WILaunchApp）。
 static BOOL WIActivateNativeNotification(NSString *bid) {
@@ -520,8 +526,6 @@ static NSMutableSet<NSString *> *WIFailedBIDs = nil; // v1.2.24：图标获取�
 static NSMutableDictionary<NSString *, NSString *> *WILastMsg = nil;      // bid -> 最后一条消息内容
 static NSMutableDictionary<NSString *, NSDate *> *WILastMsgTime = nil;   // bid -> 最后一条消息到达时间
 static NSMutableDictionary<NSString *, NSString *> *WILastSender = nil;  // v1.2.56 bid -> 发送人（BBContent.title）
-// v1.2.129 探针：bid -> 最近一次 tap 时间（SCENE-FOREGROUND-TAP 守卫放宽用，使命完成即删）
-static NSMutableDictionary<NSString *, NSDate *> *WILastTapTime = nil;
 
 // 把某个 UIImageView 登记到 bid 的槽位（主线程调用）
 static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
@@ -2465,7 +2469,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
                 // 无法验证"点了到底跳没跳"。放行后打 SCENE-FOREGROUND-TAP 区分来源；
                 // 连 fg=NO 的变化也打（SCENE-STATE-TAP）——确认这条 hook 对 action
                 // 激活路径到底灵不灵（若一条都没有 = 激活不走本 hook，另想探针）。
-                NSTimeInterval tapAge = tapT ? [-tapT timeIntervalSinceNow] : -1.0;
+                NSTimeInterval tapAge = tapT ? -[tapT timeIntervalSinceNow] : -1.0;
                 BOOL recentTap = (tapAge >= 0.0 && tapAge < 20.0);
                 if (recentTap) {
                     WILog(@"SCENE-STATE-TAP bid=%@ fg=%d dt=%.1fs since tap", bid, fg ? 1 : 0, tapAge);
