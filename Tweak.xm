@@ -51,13 +51,14 @@
 #include <math.h>
 #include <os/lock.h>
 #include <pthread.h>   // v1.2.124：状态锁（PTHREAD_MUTEX_INITIALIZER / pthread_mutex_lock）——Logos 环境不自动带入，必须显式导入
+#include <fcntl.h>     // v1.2.128：O_EVPONLY（prefs plist vnode 监听）
 
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
 #pragma clang diagnostic ignored "-Wundeclared-selector"
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.127"
+#define WI_VERSION @"1.2.128"
 
 // ---------- v1.2.124 全量优化总览（老板指令：探针全删 / 日志受门控 / 热路径精确命中 / 鲁棒性） ----------
 // ① 探针整体删除：v1.2.116~123 缝隙探针（PROBE-OUTSETS / PROBE-GEOM2 / WIProbeGeomNow /
@@ -80,6 +81,34 @@
 // ---------- 诊断日志（固定真实路径，不依赖 /var/jb） ----------
 // v1.2.4：文件 I/O 挪到专用串行后台队列——v1.2.3 实锤卡顿源：minimalView getter 每秒被布局调
 // 几十次，旧版每条日志同步开文件→写→关文件全在主线程 → 掉帧。现在主线程只做字符串拼装。
+// ---------- v1.2.128 总览（老板 10-25 实锤问题：点药丸/开 App 后药丸不消失，锁屏才消失） ----------
+// 根因（全天 2421 行日志全量分析 + iOS16 dump 对照）：tap 处理器在同一主队列块里
+//   "先 invalidate assertion、后立即执行原生 action 激活 App" → 框架的拆元素处理被
+//   App 激活转场打断丢失 → 元素变僵尸（仍注册、仍可见、仍收点击）；而状态在 invalidate
+//   当时已清空（WIAssertions[bid]=nil）→ 此后 SCENE-FOREGROUND 不再响（App 已前台）、
+//   STALE-DEAD 检测需要视图条目（已清）——所有恢复路径失效，只有锁屏强制 aperture
+//   整体重排才收得掉。实锤数据：53 次 tap 中 4 次僵尸（07:36:51-53 连点，soulapp），
+//   121 次 SCENE-FOREGROUND 零僵尸，清理后自行复活 0 次（平时 invalidate 正常）。
+// 修复：
+//   A 竞态错峰：tap 块内 invalidate 后，激活挪到下一个 runloop turn（竖屏/横屏同款），
+//     让框架先把拆元素处理完再进 App 转场。v1.2.21"先 invalidate 再 launch"铁律不变
+//     （invalidate 仍主线程同步先行，launch 只晚一个 turn，比原来更不会撞）。
+//   B 僵尸复查兜底：invalidate 时捕获 assertion + minimal 视图 + leading 视图快照，
+//     挂一次性 1.5s 复查（dispatch_after 单次，事件驱动非轮询）；1.5s 后捕获视图仍
+//     挂 window = 拆除失败 → 对原 assertion 补刀再 invalidate 一次；assertion 已被
+//     作废但视图仍残留（另一种失败形态）→ 直接摘除我们自己的视图对象。捕获式设计：
+//     期间来了新通知重新注册（表里换了新 assertion）时只清旧僵尸，绝不误杀新药丸。
+//     正常拆除路径零日志（健康 tap 不刷屏）；异常才打 ZOMBIE-PILL，自带诊断数据。
+//   附带修（日志谎言）：INVALIDATED 两行日志原先打在 respondsToSelector 判断之外——
+//     invalidation 实际没发出去也打日志（v1.2.128 前的排查不能全信它）。现按实际发送
+//     结果分流：INVALIDATED（已发）/ INVALIDATE-SKIP（选择器缺失未发）。
+//   附带做（老板 10-25 要求"日志开关必须生效"）：logging 等标量 pref 热生效——
+//     vnode dispatch source 事件驱动监听 prefs plist（cfprefsd 原子替换写盘 → 旧
+//     inode 收 EV_RENAME → 取消旧源按路径重开；EV_WRITE/EV_ATTRIB → 重读）。
+//     零轮询零定时器。⚠️ 只重读变量、零视图操作——v1.2.38 下线的"整套热刷新"含拆药丸
+//     联动（Star Demo 回退根因），本次刻意不碰任何视图，故安全。白名单重建沿用
+//     WIReadPrefs 内的状态锁；装载期装一次，plist 不存在（从未保存过设置）则不装。
+
 // v1.2.25：日志开关（设置页，默认关）——WILog 首行 gate，关时零格式化零落盘。
 static BOOL WIPrefEnabled = YES; // 设置页全局（完整状态区在通知入口前，WILog 需要前置这两个 BOOL）
 static BOOL WIPrefLogging = NO;
@@ -1125,19 +1154,79 @@ static void WICleanupPillState(NSString *bid) {
     }
 }
 
+// v1.2.128 B 方案：僵尸药丸复查（WIInvalidatePill 专用，恒在主队列跑）。
+// round1（t+1.5s）：捕获视图仍挂 window = 框架拆元素被 App 转场打断/丢失 → 打全状态
+//   日志 + 对原 assertion 补刀 invalidate（期间重新注册过则只清旧僵尸），再排 round2。
+// round2（t+3s）：仍挂着 = 确认僵尸（实测真僵尸失联 19s+；健康拆除 p50=0.00s 同秒完成，
+//   3s 绝无健康拆这么慢）→ 摘除我们自己的视图对象（minV/leadV 均为我们创建，框架不会
+//   再布局它们；不碰任何框架侧对象）。
+// 正常路径：视图已脱离 → 静默返回，健康 tap 零日志。两次 dispatch_after，非轮询非定时器。
+static void WIZombieRecheck(NSString *bid, id assertion, UIView *minV, UIView *leadV, int round) {
+    BOOL minAlive  = (minV  && minV.window  != nil);
+    BOOL leadAlive = (leadV && leadV.window != nil);
+    if (!minAlive && !leadAlive) return;   // 已脱离视图树 = 拆除成功
+    if (round == 1) {
+        WIStateLock(); id cur = WIAssertions[bid]; WIStateUnlock();   // v1.2.124：状态锁
+        BOOL reReg = (cur != nil && cur != assertion);
+        BOOL stillValid = YES;
+        if ([assertion respondsToSelector:@selector(isValid)]) {
+            stillValid = ((BOOL (*)(id, SEL))objc_msgSend)(assertion, @selector(isValid));
+        }
+        WILog(@"ZOMBIE-PILL bid=%@ still on window (min=%d lead=%d valid=%d reReg=%d) 1.5s after invalidate, mop-up",
+              bid, minAlive ? 1 : 0, leadAlive ? 1 : 0, stillValid ? 1 : 0, reReg ? 1 : 0);
+        if (reReg) WILog(@"ZOMBIE-PILL bid=%@ re-registered meanwhile, mop-up OLD assertion only", bid);
+        if (stillValid) {
+            SEL invSel = NSSelectorFromString(@"invalidateWithReason:layoutModeChangeReason:");
+            if ([assertion respondsToSelector:invSel]) {
+                @try {
+                    NSInteger changeReason = 0;
+                    ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(assertion, invSel, @"zombie pill mop-up", changeReason);
+                    WILog(@"ZOMBIE-PILL bid=%@ re-invalidate sent", bid);
+                } @catch (id e) { WILog(@"zombie re-invalidate exception: %@", e); }
+            }
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            WIZombieRecheck(bid, assertion, minV, leadV, 2);
+        });
+    } else {
+        WILog(@"ZOMBIE-PILL bid=%@ confirmed after 3s, detach lingering views (min=%d lead=%d)",
+              bid, minAlive ? 1 : 0, leadAlive ? 1 : 0);
+        [minV removeFromSuperview];
+        [leadV removeFromSuperview];
+    }
+}
+
 static void WIInvalidatePill(NSString *bid) {
     void (^work)(void) = ^{
-        WIStateLock(); id assertion = WIAssertions[bid]; WIStateUnlock();   // v1.2.124：状态锁
+        // v1.2.128 B 方案：清理前一并捕获 assertion + minimal 占位视图 + leading 上屏视图
+        // （WICleanupPillState 会清字典，必须在清理前快照）。僵尸判据 = 捕获视图延时后仍挂
+        // window。minimal 在 mode1 小岛态上屏、leading 在 mode2 药丸态上屏（v1.2.91 实锤
+        // minimal 占位药丸态不上屏）→ 两个都捕获才覆盖全部呈现态。
+        WIStateLock();
+        id assertion = WIAssertions[bid];
+        UIView *minV = WIPillViews[bid];
+        UIView *leadV = WILeadViews[bid];
+        WIStateUnlock();   // v1.2.124：状态锁
         if (!assertion) return;
         SEL invSel = NSSelectorFromString(@"invalidateWithReason:layoutModeChangeReason:");
+        BOOL invSent = NO;
         if ([assertion respondsToSelector:invSel]) {
             @try {
                 NSInteger changeReason = 0;
                 ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(assertion, invSel, @"user opened app", changeReason);
+                invSent = YES;
             } @catch (id e) { WILog(@"invalidate exception: %@", e); }
         }
+        // v1.2.128 日志谎言修复：原写法两行日志都在 respondsToSelector 判断之外——invalidation
+        // 实际没发出去也打 INVALIDATED（v1.2.128 前的排查不能全信它）。现按实际发送分流。
+        if (invSent) WILog(@"INVALIDATED pill bid=%@", bid);
+        else WILog(@"INVALIDATE-SKIP pill bid=%@ (assertion lacks invalidateWithReason:)", bid);
         WICleanupPillState(bid);
-        WILog(@"INVALIDATED pill bid=%@", bid);
+        if (minV || leadV) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                WIZombieRecheck(bid, assertion, minV, leadV, 1);
+            });
+        }
     };
     // v1.2.4：主线程同步执行——框架高频询问 suppression 时同一帧内状态即清零，天然防重复触发
     // （v1.2.3 异步版同帧连打 4 条 SUPPRESS-activate 才消费掉）；非主线程才转主队列
@@ -1355,8 +1444,12 @@ static void WILandEnsureWindow(void) {
         NSString *b = WILandBid;
         if (!b) return;
         WIInvalidatePill(b);    // 竖屏同款顺序（v1.2.21 竞态铁律：先 invalidate 再 launch）
-        // v1.2.105：只走原生 actionRunner（1.2.104 实测唯一命中链）；拿不到 action 才冷启动兜底
-        if (!WIActivateNativeNotification(b)) WILaunchApp(b);
+        // v1.2.128 A 方案：与竖屏 tap 同款——激活延后一个 runloop turn，拆元素与 App
+        // 激活转场错峰（僵尸药丸竞态修复，详见文件头 v1.2.128 总览）
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // v1.2.105：只走原生 actionRunner（1.2.104 实测唯一命中链）；拿不到 action 才冷启动兜底
+            if (!WIActivateNativeNotification(b)) WILaunchApp(b);
+        });
         WILandHide();
     };
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((WI_LAND_SIZE - 24.0) / 2.0, (WI_LAND_SIZE - 24.0) / 2.0, 24, 24)];
@@ -1742,8 +1835,14 @@ static void WIUpdateLandscapeIsland(void) {
             // 反过来时 launch 在后台队列与 invalidate 同时动框架 assertion 体系，
             // v1.2.20 实机 12:53:04 点药丸后安全模式（launched via 未打出 = 崩在竞态窗口）
             WIInvalidatePill(bid);
-            // v1.2.105：只走原生 actionRunner（1.2.104 实测唯一命中链）；拿不到 action 才冷启动兜底
-            if (!WIActivateNativeNotification(bid)) WILaunchApp(bid);
+            // v1.2.128 A 方案：激活挪到下一个 runloop turn——invalidate 与 App 激活转场
+            // 同帧撞车时，框架的拆元素处理会被转场打断/丢失（老板 10-25 实锤：点药丸开
+            // App 后药丸不消失、锁一下屏才消失；全天 53 次 tap 4 次僵尸）。铁律不变：
+            // invalidate 仍先行且主线程同步完成，launch 只晚一个 turn，比原来更不撞。
+            dispatch_async(dispatch_get_main_queue(), ^{
+                // v1.2.105：只走原生 actionRunner（1.2.104 实测唯一命中链）；拿不到 action 才冷启动兜底
+                if (!WIActivateNativeNotification(bid)) WILaunchApp(bid);
+            });
         });
         return YES;
     }
@@ -2000,9 +2099,48 @@ static void WIReadPrefs(void) {
     } @catch (id e) {}
 }
 
+// v1.2.128：prefs 热生效（老板 10-25 实锤要求"日志开关必须生效，关闭时不要让它写"）。
+// 机制：VNODE dispatch source 事件驱动监听 jbroot plist——零轮询零定时器，只在文件被
+//   写/替换时醒来。设置页（AltList）经 cfprefsd 落盘是"写临时文件 + rename 原子替换"：
+//   旧 inode 收 EV_RENAME/EV_DELETE → 取消旧源（cancel handler 关旧 fd）、按路径重开
+//   新源，并立刻补读一次（新文件此刻已就位）；EV_WRITE/EV_ATTRIB → 直接重读。
+// ⚠️ 安全边界（与 v1.2.38 事故的区别）：本路径只重读 pref 变量、零视图操作、不拆药丸。
+//   v1.2.38 下线的"整套热刷新"死在"重读后立刻 INVALIDATE 拆当前药丸"（Star Demo 回退
+//   + 图标残留实锤），本次刻意不碰任何视图，故 logging 等开关切了立即生效、不 Respring。
+//   白名单重建沿用 WIReadPrefs 内部的状态锁（v1.2.124 起重建全程持锁，任意队列调用安全）。
+// 装载期（ctor）装一次；plist 不存在（从未保存过设置）则不装，维持装载期默认值。
+static void WIArmPrefsWatch(void) {
+    NSString *path = WIJbrootPrefsPath();
+    if (![path length]) return;
+    int fd = open([path fileSystemRepresentation], O_EVPONLY);
+    if (fd < 0) return;   // 文件不存在（从未保存过设置）→ 不装，boot 值生效
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd,
+        DISPATCH_VNODE_WRITE | DISPATCH_VNODE_ATTRIB | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_DELETE,
+        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    if (!src) { close(fd); return; }
+    dispatch_source_set_event_handler(src, ^{
+        unsigned long f = dispatch_source_get_data(src);
+        if (f & (DISPATCH_VNODE_RENAME | DISPATCH_VNODE_DELETE)) {
+            // 原子替换：旧 inode 作废 → 取消旧源、重开新路径；rename 完成时新文件已就位，补读一次
+            dispatch_source_cancel(src);
+            WIArmPrefsWatch();
+            WIReadPrefs();
+            WILog(@"PREFS-RELOAD (plist replaced) logging=%d enabled=%d", WIPrefLogging, WIPrefEnabled);
+            return;
+        }
+        WIReadPrefs();
+        WILog(@"PREFS-RELOAD logging=%d enabled=%d showCount=%d", WIPrefLogging, WIPrefEnabled, WIPrefShowCount);
+    });
+    dispatch_source_set_cancel_handler(src, ^{ close(fd); });
+    dispatch_resume(src);
+}
+
 // v1.2.38：实时生效整套下线（老板拍板"做不到就注销生效"）——实测切开关热刷新
 // INVALIDATE 拆药丸会引发原生 Star Demo 回退 + 图标残留错乱；prefs 只在加载时读一次，
 // 修改设置后注销（Respring）生效，链路简单可靠。
+// v1.2.128 修订：logging 等标量开关改为 vnode 热生效（见 WIArmPrefsWatch）——当年的事故
+// 根因是"重读后拆药丸"的视图联动，本次只重读变量不碰视图，故安全。涉及拆药丸/重排的
+// 语义（白名单增删后的呈现变化）仍以下一事件自然消化，不做强制刷新。
 
 // ---------- Hook 通知到达（只读，不改原生显示） ----------
 // 通知到达统一入口（v1.2.19：计数只走 bulletin 这一路；banner 路不带 count）。
@@ -2317,6 +2455,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WIGateOpen = YES;   // v1.2.91：全部状态就绪 → 开闸（非 iOS16 在上方已 return，闸门保持关闭）
     WISetupNCHooks();   // v1.2.104：优先在装载期装（类已在则立即生效，否则 _addBulletin: 兜底再试）
     WIReadPrefs();
+    WIArmPrefsWatch();  // v1.2.128：prefs 热生效（vnode 事件驱动；logging 开关切了立即生效，无需 Respring）
     // v1.2.124：outsets 探针装配（原 WISetupOutsetsProbe）已删——缝隙工作 v1.2.123 定档，
     // preferredEdgeOutsets... 不再被 hook，框架回落原生实现（行为零变化）
     WILog(@"=== NotificationIslandPersist v%@ loaded, springboard pid=%d ===", WI_VERSION, getpid());
