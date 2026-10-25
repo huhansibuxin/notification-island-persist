@@ -51,7 +51,7 @@
 #include <math.h>
 #include <os/lock.h>
 #include <pthread.h>   // v1.2.124：状态锁（PTHREAD_MUTEX_INITIALIZER / pthread_mutex_lock）——Logos 环境不自动带入，必须显式导入
-#include <fcntl.h>     // v1.2.128：O_EVPONLY（prefs plist vnode 监听）
+#include <fcntl.h>     // v1.2.128：open/O_RDONLY（prefs plist vnode 监听；iOS SDK 无 O_EVPONLY，那是 macOS 专有）
 
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
 #pragma clang diagnostic ignored "-Wundeclared-selector"
@@ -2112,7 +2112,9 @@ static void WIReadPrefs(void) {
 static void WIArmPrefsWatch(void) {
     NSString *path = WIJbrootPrefsPath();
     if (![path length]) return;
-    int fd = open([path fileSystemRepresentation], O_EVPONLY);
+    // iOS SDK 无 O_EVPONLY（macOS 专有）→ O_RDONLY：plist 在 mobile 家目录、SpringBoard
+    // 同 uid（501）可读；VNODE 源用读 fd 监听写/替换事件没有问题
+    int fd = open([path fileSystemRepresentation], O_RDONLY);
     if (fd < 0) return;   // 文件不存在（从未保存过设置）→ 不装，boot 值生效
     dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd,
         DISPATCH_VNODE_WRITE | DISPATCH_VNODE_ATTRIB | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_DELETE,
