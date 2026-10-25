@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.127
+// NotificationIslandPersist v1.2.129（探针版：QQ/微信 action 差异定位，使命完成即删）
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -58,7 +58,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.128"
+#define WI_VERSION @"1.2.129"
 
 // ---------- v1.2.124 全量优化总览（老板指令：探针全删 / 日志受门控 / 热路径精确命中 / 鲁棒性） ----------
 // ① 探针整体删除：v1.2.116~123 缝隙探针（PROBE-OUTSETS / PROBE-GEOM2 / WIProbeGeomNow /
@@ -108,6 +108,22 @@
 //     零轮询零定时器。⚠️ 只重读变量、零视图操作——v1.2.38 下线的"整套热刷新"含拆药丸
 //     联动（Star Demo 回退根因），本次刻意不碰任何视图，故安全。白名单重建沿用
 //     WIReadPrefs 内的状态锁；装载期装一次，plist 不存在（从未保存过设置）则不装。
+
+// ---------- v1.2.129 总览（探针版，使命完成即删，行为零变化） ----------
+// 老板 10-25 实锤："QQ 电脑发手机的信息，有时点药丸不跳转；微信一直正常；Soul 暂无复现"。
+// 排查卡点：日志里微信 11 次 / QQ 16 次 tap 全部"executed"（调用侧零差异），且 tap 后
+// 均无 SCENE-FOREGROUND——因为 tap 时 WICleanupPillState 已清状态，foreground hook 的
+// 降噪守卫（无药丸状态即静默）把 tap 后的前台转换全过滤了 → 现有日志无法区分"跳/没跳"。
+// 本版加两组探针（只加日志 + 守卫放宽，不改任何行为）：
+//   ① TAP-PROBE：tap 执行 native action 前打 defaultAction 全字段（identifier /
+//      launchURL / launchBundleID / activationMode / behavior / behaviorParameters）——
+//      微信 vs QQ 的 action 本质差异一次定胜负（假说：QQ 的 action 是"仅启动 App"型，
+//      会话跳转依赖 App 自己响应 response，后台被挂起时无人处理 → 只开 App 不跳会话；
+//      微信保活故永远正常）。
+//   ② SCENE-FOREGROUND-TAP：foreground 守卫放宽"tap 后 20s 内该 bid 也放行"，
+//      直接验证 tap 后 App 有没有真的进前台。
+// 复现后按日志定修复方向（如确认假说 → tap 时先确保 App 前台再执行 action，或直接
+// 对 launchBundleID 做激活兜底），随后删探针出正式版。
 
 // v1.2.25：日志开关（设置页，默认关）——WILog 首行 gate，关时零格式化零落盘。
 static BOOL WIPrefEnabled = YES; // 设置页全局（完整状态区在通知入口前，WILog 需要前置这两个 BOOL）
@@ -243,14 +259,41 @@ static void WISetupNCHooks(void) {
     if (WIReqHookDone) WILog(@"NC hook installed (postNotificationWithRequest:)");
 }
 
+// v1.2.129 探针 helper：安全读 NCNotificationAction 私有字段（KVC 缺 key/抛错都兜住）
+static NSString *WIActionField(id action, NSString *key) {
+    @try { id v = [action valueForKey:key]; return v ? [v description] : @"nil"; }
+    @catch (id e) { return @"<nokey>"; }
+}
+static unsigned long long WIActionFieldULL(id action, NSString *key) {
+    @try { id v = [action valueForKey:key]; return [v unsignedLongLongValue]; }
+    @catch (id e) { return 0; }
+}
+
 // 点按：用缓存的原生 action 执行 → 等同原生点按（App 收到通知响应自己跳对应会话）。
 // YES = 已交给系统（调用方不要再冷启动 App）；NO = 没有可用 action（调用方回退 WILaunchApp）。
 static BOOL WIActivateNativeNotification(NSString *bid) {
     if (![bid length]) return NO;
+    // v1.2.129 探针：记 tap 时间——SCENE-FOREGROUND-TAP 守卫放宽用（使命完成即删）
+    WIStateLock();
+    if (!WILastTapTime) WILastTapTime = [NSMutableDictionary dictionary];
+    WILastTapTime[bid] = [NSDate date];
+    WIStateUnlock();
     @try {
         NCNotificationAction *action = (NCNotificationAction *)WICachedAction(bid);
         if (!action) { WILog(@"tap: no cached action bid=%@", bid); return NO; }
         id runner = [action actionRunner];
+        // v1.2.129 探针：defaultAction 全字段——微信 vs QQ 的 action 本质差异一次定胜负
+        // （假说：QQ action 是"仅启动 App"型，跳会话靠 App 自己响应 response，后台挂起即失效）
+        WILog(@"TAP-PROBE bid=%@ actionClass=%@ identifier=%@ title=%@ activationMode=%llu launchURL=%@ launchBundleID=%@ behavior=%llu runnerClass=%@",
+              bid, NSStringFromClass([action class]),
+              WIActionField(action, @"identifier"), WIActionField(action, @"title"),
+              WIActionFieldULL(action, @"activationMode"),
+              WIActionField(action, @"launchURL"), WIActionField(action, @"launchBundleID"),
+              WIActionFieldULL(action, @"behavior"),
+              runner ? NSStringFromClass([runner class]) : @"nil");
+        NSString *bp = WIActionField(action, @"behaviorParameters");
+        if (bp.length > 240) bp = [bp substringToIndex:240];
+        WILog(@"TAP-PROBE-PARAMS bid=%@ params=%@", bid, bp);
         if (!runner) { WILog(@"tap: no runner bid=%@ action=%@", bid, NSStringFromClass([action class])); return NO; }
         SEL runSel = NSSelectorFromString(@"executeAction:fromOrigin:endpoint:withParameters:completion:");
         if (![runner respondsToSelector:runSel]) {
@@ -477,6 +520,8 @@ static NSMutableSet<NSString *> *WIFailedBIDs = nil; // v1.2.24：图标获取�
 static NSMutableDictionary<NSString *, NSString *> *WILastMsg = nil;      // bid -> 最后一条消息内容
 static NSMutableDictionary<NSString *, NSDate *> *WILastMsgTime = nil;   // bid -> 最后一条消息到达时间
 static NSMutableDictionary<NSString *, NSString *> *WILastSender = nil;  // v1.2.56 bid -> 发送人（BBContent.title）
+// v1.2.129 探针：bid -> 最近一次 tap 时间（SCENE-FOREGROUND-TAP 守卫放宽用，使命完成即删）
+static NSMutableDictionary<NSString *, NSDate *> *WILastTapTime = nil;
 
 // 把某个 UIImageView 登记到 bid 的槽位（主线程调用）
 static void WIRegisterIconSlot(NSString *bid, UIImageView *iv) {
@@ -2403,19 +2448,35 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         if (![self respondsToSelector:@selector(application)]) return;
         BOOL fg = [self isEffectivelyForeground];
         NSString *bid = WIStrSel([self application], @"bundleIdentifier");
+        if (!bid.length) return;
         // v1.2.48：fg/bid 判定后的状态字典守卫全部挪进主队列——本回调线程不受控，
         // 在回调线程裸读 WIAssertions/WICounts 与主线程写方相撞 = v1.2.19/40 实锤过的
         // 跨线程字典读写安全模式隐患，防御性收口
-        if (!fg || !bid.length) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             @try {
                 // v1.2.22 降噪：无药丸无计数的 App 静默（绝大多数是前台状态栏刷新噪音）
                 // v1.2.124：两个字典读一次取锁（分两次读中间状态可能变）
                 WIStateLock();
                 BOOL wiHasPillState = (WIAssertions[bid] != nil) || ([WICounts[bid] integerValue] >= 1);
+                NSDate *tapT = WILastTapTime[bid];   // v1.2.129 探针
                 WIStateUnlock();
-                if (!wiHasPillState) return;
-                WILog(@"SCENE-FOREGROUND bid=%@", bid);
+                // v1.2.129 探针：tap 后 20s 内该 bid 的 foreground 也放行——tap 时状态已清
+                // （WICleanupPillState 清计数），原守卫会把 tap 后的前台转换全静默，导致
+                // 无法验证"点了到底跳没跳"。放行后打 SCENE-FOREGROUND-TAP 区分来源；
+                // 连 fg=NO 的变化也打（SCENE-STATE-TAP）——确认这条 hook 对 action
+                // 激活路径到底灵不灵（若一条都没有 = 激活不走本 hook，另想探针）。
+                NSTimeInterval tapAge = tapT ? [-tapT timeIntervalSinceNow] : -1.0;
+                BOOL recentTap = (tapAge >= 0.0 && tapAge < 20.0);
+                if (recentTap) {
+                    WILog(@"SCENE-STATE-TAP bid=%@ fg=%d dt=%.1fs since tap", bid, fg ? 1 : 0, tapAge);
+                }
+                if (!fg) return;
+                if (!wiHasPillState && !recentTap) return;
+                if (wiHasPillState) {
+                    WILog(@"SCENE-FOREGROUND bid=%@", bid);
+                } else {
+                    WILog(@"SCENE-FOREGROUND-TAP bid=%@ dt=%.1fs since tap", bid, tapAge);
+                }
                 WIInvalidatePill(bid);
             } @catch (id e) { WILog(@"SCENE-FOREGROUND exception: %@", e); }
         });
@@ -2452,6 +2513,7 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WILastSender = [NSMutableDictionary dictionary];  // v1.2.56 发送人
     WILeadViews = [NSMutableDictionary dictionary];   // v1.2.51 bid -> leading 容器登记（事件驱动同步用）
     WILastMsgTime = [NSMutableDictionary dictionary];
+    WILastTapTime = [NSMutableDictionary dictionary];   // v1.2.129 探针（使命完成即删）
     // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
     WIPersistentBIDs = [NSMutableSet set];
     WIGateOpen = YES;   // v1.2.91：全部状态就绪 → 开闸（非 iOS16 在上方已 return，闸门保持关闭）
