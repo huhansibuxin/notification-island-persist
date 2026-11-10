@@ -8,6 +8,7 @@ jobs:
   build:
     runs-on: macos-15
     strategy:
+      fail-fast: false   # 一个 flavor 编译失败不要连带取消另一个，方便分别看日志
       matrix:
         flavor: [log, pure]
 

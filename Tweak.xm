@@ -171,7 +171,10 @@ static void WILog(NSString *fmt, ...) {
     });
 }
 #else
-#define WILog(...) ((void)0)   // 纯净版：所有日志调用点编译期抹除（参数不求值）
+// 纯净版：if(0) 分支让参数参与语义检查（否则「只给日志用的局部变量」会触发
+// -Werror,-Wunused-variable），但 CodeGen 不会为不可达分支生成任何指令 / 字符串常量，
+// 运行时零求值、零文件 IO。
+#define WILog(...) do { if (0) { (void)(__VA_ARGS__); } } while (0)
 #endif
 
 static id WITrySel(id obj, NSString *selName);   // 前声明：定义在下方，部分助手函数提前复用
