@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.130（正式版：僵尸药丸竞态修复 + logging 热生效；QQ/Soul 探针已删）
+// NotificationIslandPersist v1.2.136（v1.2.130 稳定基线 + 审计优化：隐藏态热路径早退 / 删死字典 / prefs 首次落盘兜底 / 设置页文案）
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -58,7 +58,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.135"
+#define WI_VERSION @"1.2.136"
 
 // ---------- v1.2.124 全量优化总览（老板指令：探针全删 / 日志受门控 / 热路径精确命中 / 鲁棒性） ----------
 // ① 探针整体删除：v1.2.116~123 缝隙探针（PROBE-OUTSETS / PROBE-GEOM2 / WIProbeGeomNow /
@@ -303,7 +303,9 @@ static void WIStateLock(void)   { pthread_mutex_lock(&WIStateMx); }
 static void WIStateUnlock(void) { pthread_mutex_unlock(&WIStateMx); }
 
 static id WIApertureVC = nil;                                          // SBSystemApertureViewController
-static NSMutableDictionary<NSString *, id> *WIElements = nil;          // bid -> element
+// v1.2.136：删掉只写不读的 WIElements（bid -> element）死字典——注册时写、清理时删，
+// 全文件无任何读点，纯属每条通知多付一次带锁字典写 + 强引用已由 assertion 持有的元素。
+// 元素的生命周期判定一律看 WIAssertions（见 WIFlushPendingPills / WINotificationArrived）。
 static NSMutableDictionary<NSString *, id> *WIAssertions = nil;        // bid -> assertion
 static NSMutableDictionary<NSString *, NSNumber *> *WICounts = nil;    // bid -> 未读计数
 static NSMutableDictionary<NSString *, UIView *> *WIPillViews = nil;   // bid -> 药丸视图
@@ -1085,9 +1087,9 @@ static void WIRegisterPill(NSString *bid) {
             @catch (id e) { WILog(@"registerElement exception: %@", e); }
 
             if (assertion) {
-                // v1.2.124：三个容器写一次取锁；日志参数先快照，WILog 在锁外调
+                // v1.2.124：容器写一次取锁；日志参数先快照，WILog 在锁外调
+                // v1.2.136：WIElements 死字典写入已删（元素由 assertion 持有）
                 WIStateLock();
-                WIElements[bid] = el;
                 WIAssertions[bid] = assertion;
                 NSNumber *regCount = WICounts[bid];
                 WIStateUnlock();
@@ -1145,7 +1147,6 @@ static void WICleanupPillState(NSString *bid) {
     // v1.2.124：整段清理收进一次状态锁（锁内无函数调用；WILog 与后续 dispatch 在锁外）
     WIStateLock();
     [WIAssertions removeObjectForKey:bid];
-    [WIElements removeObjectForKey:bid];
     [WIPillViews removeObjectForKey:bid];
     [WILeadViews removeObjectForKey:bid];   // v1.2.51：leading 容器登记同步清
     [WILastMode removeObjectForKey:bid];
@@ -1756,6 +1757,11 @@ static void WIUpdateLandscapeIsland(void) {
         objc_setAssociatedObject(self, &kWITrailingKey, lb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (!showCnt) {
+        // v1.2.136 CPU：本 getter 是每帧热路径。旧版隐藏态稳态仍每帧给一个**已经是 nil**
+        // 的关联对象写 nil（objc_setAssociatedObject 要过全局关联对象锁 + retain/release），
+        // 纯无用功。稳态判据 hidden=YES 且宽度已归零 ⇒ 缓存键必然已被下方切换分支清空
+        //（新建 label 默认 hidden=NO、宽>0，首次必会走一次完整隐藏）。
+        if (lb.hidden && lb.frame.size.width == 0) return lb;
         // 隐藏态：清缓存键（恢复显示时必然重建），hidden + 零宽表达
         objc_setAssociatedObject(lb, &kWITrailCountKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!lb.hidden || lb.frame.size.width != 0) {
@@ -2119,14 +2125,46 @@ static void WIReadPrefs(void) {
 //   v1.2.38 下线的"整套热刷新"死在"重读后立刻 INVALIDATE 拆当前药丸"（Star Demo 回退
 //   + 图标残留实锤），本次刻意不碰任何视图，故 logging 等开关切了立即生效、不 Respring。
 //   白名单重建沿用 WIReadPrefs 内部的状态锁（v1.2.124 起重建全程持锁，任意队列调用安全）。
-// 装载期（ctor）装一次；plist 不存在（从未保存过设置）则不装，维持装载期默认值。
+// 装载期（ctor）装一次；v1.2.136 起 plist 不存在时改挂目录兜底源（见下方）。
+// v1.2.136：目录兜底源用文件作用域变量持有（不捕获进 event handler），
+// 避免 dispatch_source ↔ handler block 互相强引用导致取消后仍泄漏。
+static dispatch_source_t WIPrefsDirSrc = nil;
+
 static void WIArmPrefsWatch(void) {
     NSString *path = WIJbrootPrefsPath();
     if (![path length]) return;
     // iOS SDK 无 O_EVPONLY（macOS 专有）→ O_RDONLY：plist 在 mobile 家目录、SpringBoard
     // 同 uid（501）可读；VNODE 源用读 fd 监听写/替换事件没有问题
     int fd = open([path fileSystemRepresentation], O_RDONLY);
-    if (fd < 0) return;   // 文件不存在（从未保存过设置）→ 不装，boot 值生效
+    if (fd < 0) {
+        // v1.2.136 兜底：从未保存过设置时 plist 不存在，旧版直接 return ⇒ 用户第一次
+        // 在设置页保存设置（cfprefsd 新建 plist）时没有任何源监听这个"新建"动作，
+        // 热生效要等到下次 Respring 才装上。改为监听偏好目录（目录 inode 恒存在），
+        // 目标 plist 一出现就取消目录源、重开文件源并补读一次。
+        // 纯事件驱动：目录事件只在目录内条目增删时到来，每次仅做一次 access()，零轮询。
+        NSString *dir = [path stringByDeletingLastPathComponent];
+        int dfd = open([dir fileSystemRepresentation], O_RDONLY);
+        if (dfd < 0) return;
+        dispatch_source_t dsrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, dfd,
+            DISPATCH_VNODE_WRITE | DISPATCH_VNODE_ATTRIB,
+            dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        if (!dsrc) { close(dfd); return; }
+        dispatch_source_set_event_handler(dsrc, ^{
+            // 目录事件可能被合并/并发投递：源已被消费就不再重开，避免装出多个文件源
+            if (!WIPrefsDirSrc) return;
+            if (access([path fileSystemRepresentation], R_OK) != 0) return;
+            dispatch_source_t stale = WIPrefsDirSrc;
+            WIPrefsDirSrc = nil;
+            if (stale) dispatch_source_cancel(stale);
+            WIArmPrefsWatch();   // 此刻文件已就位 → 走文件源分支
+            WIReadPrefs();
+            WILog(@"PREFS-RELOAD (plist created) logging=%d enabled=%d", WIPrefLogging, WIPrefEnabled);
+        });
+        dispatch_source_set_cancel_handler(dsrc, ^{ close(dfd); });
+        WIPrefsDirSrc = dsrc;
+        dispatch_resume(dsrc);
+        return;
+    }
     dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd,
         DISPATCH_VNODE_WRITE | DISPATCH_VNODE_ATTRIB | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_DELETE,
         dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
@@ -2451,7 +2489,6 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
         return;
     }
     // v1.2.1：极简 %ctor——只初始化字典（v1.2.0 在此装配 KVO/创建 watcher 实测疑似挂死 SB）
-    WIElements   = [NSMutableDictionary dictionary];
     WIAssertions = [NSMutableDictionary dictionary];
     WICounts     = [NSMutableDictionary dictionary];
     WIPillViews  = [NSMutableDictionary dictionary];
@@ -2464,7 +2501,8 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
     WILastSender = [NSMutableDictionary dictionary];  // v1.2.56 发送人
     WILeadViews = [NSMutableDictionary dictionary];   // v1.2.51 bid -> leading 容器登记（事件驱动同步用）
     WILastMsgTime = [NSMutableDictionary dictionary];
-    // v1.2.38：设置页状态装载（jbroot 直读 plist）。只读一次，修改设置后注销生效
+    // v1.2.38 起设置页状态装载（jbroot 直读 plist）；v1.2.128 起 vnode 事件驱动热重读，
+    // v1.2.136 起 plist 首次不存在时也有目录兜底源，第一次保存设置即可生效
     WIPersistentBIDs = [NSMutableSet set];
     WIGateOpen = YES;   // v1.2.91：全部状态就绪 → 开闸（非 iOS16 在上方已 return，闸门保持关闭）
     WISetupNCHooks();   // v1.2.104：优先在装载期装（类已在则立即生效，否则 _addBulletin: 兜底再试）
