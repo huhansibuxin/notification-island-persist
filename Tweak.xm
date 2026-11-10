@@ -58,13 +58,14 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.132"
+#define WI_VERSION @"1.2.133"
 
 // ---------- v1.2.124 全量优化总览（老板指令：探针全删 / 日志受门控 / 热路径精确命中 / 鲁棒性） ----------
 // ① 探针整体删除：v1.2.116~123 缝隙探针（PROBE-OUTSETS / PROBE-GEOM2 / WIProbeGeomNow /
 //    WISetupOutsetsProbe）使命完成即删；preferredEdgeOutsets... 不再被 hook，框架回落
 //    原生实现（123 起已是纯只读，删除行为零变化）。机理结论存档见下方"缝隙存档"注释块。
-//    ⚠️ 本条描述的是 124 的历史状态：v1.2.132 因 D 档需要重新实现了该方法。
+//    ⚠️ 本条描述的是 124 的历史状态：132 曾为 D 档重新实现该方法，133 实机证伪后已再次删除
+//    （元素层 outsets 对药丸总宽零影响，真正能动 W 的是 W / S 两档，见下方）。
 // ② 日志门控：WILog 首行 gate（WIPrefLogging 默认关）——关时零格式化零落盘；关掉后
 //    全文件再无热路径打点（剩余 WILog 调用点全在事件路径：通知/注册/点击/转场）。
 // ③ 热路径精确命中（每帧/每秒几十次被框架调的只有 4 处，其余全是事件点）：
@@ -116,19 +117,37 @@ static BOOL WIPrefLogging = NO;
 static BOOL WIPrefShowCount = YES;    // v1.2.36 药丸显示消息数量（默认开，关=只显示图标；v1.2.39 只管主岛，副岛永远无计数）
 static BOOL WIPrefShowOnLockscreen = YES; // v1.2.45 锁屏显示常驻（默认开=现状；关=锁屏不显示，给不需要的人）
 static BOOL WIPrefShowInLandscape = YES;  // v1.2.75 横屏常驻副岛（默认开；关=横屏什么都不显示=旧行为）
-// ---------- v1.2.132：只留 D 一条路（老板 18:08 定档） ----------
-// 目标几何：内侧（挖孔↔图标 / 挖孔↔数字）恒为原生自适应镜像，永不随数值变；
-//           只有「数字右边缘 → 药丸右边缘」由 gapDPad 控制（7 长 / 6 中 / 2 最短）。
-// 单改 _paddingForView 是零和的：右空白减多少，挖孔侧就多多少（v1.2.131 实机实锤
-// orig=13.67 -> 6.00，数字右移 7.67）。要解耦必须让药丸右边缘跟着收：
-//   ① _paddingForView swizzle → trailing 返回 pad（框架按「右边缘 - pad」摆数字）
-//   ② 元素层 preferredEdgeOutsets → trailing 收 (origPad - pad)（药丸右边跟着收）
-//   ⇒ 数字右边缘 = (R0 - Δ) - pad = R0 - origPad = 原生位置 ⇒ 数字不动、右留白 = pad
-// origPad 由 ① 运行时记录（本机实测 13.67，不是 iOS17 反汇编的 12.0），不硬编码。
+// ---------- v1.2.133：D(padding) + W(收元素宽) + S(收 sensorRegion) 三个独立开关 ----------
+// 目标几何（老板 18:08 定档）：内侧（挖孔↔图标 / 挖孔↔数字）恒为原生自适应镜像，
+//   永不随数值变；只有「数字右边缘 → 药丸右边缘」由 gapDPad 控制（7 长 / 6 中 / 2 最短）。
+// ⛔ v1.2.132 实机判死刑：元素层 preferredEdgeOutsets 返回值确实变了（-18→-12.33），
+//   但 GAP-D LAYOUT 的 W 恒 185.00 ⇒ 元素层协议（sizeThatFits / outsets）够不到药丸总宽。
+//   单改 padding 是零和换边：框架 x = W - pad - trailingWidth，pad 越小数字越往右跑。
+// ⇒ 必须让 W 跟着减 delta = origPad - pad：
+//   W_new = W0 - delta ⇒ x = W_new - pad - tw = W0 - origPad - tw = 原生贴挖孔位（恒），
+//   右留白 = W_new - (x+tw) = pad。左边图标完全不动。
+//   D = padding swizzle（基础层；只开 D = 131 的零和换边，可作对照）
+//   W = 主推：SAUIElementView -layoutSubviews 事后收 self.frame.size.width（元素级、只收右边）
+//   S = 备用：SBUISystemApertureLayoutMetrics -sensorRegionSize 减 width
+//       （Tellus iOS16.7 实锤唯一 root input，整岛级、左右对称收）
+// W/S 互斥（同时开只让 W 生效），两档各自独立开关，一版装机分别测。
 static BOOL   WIPrefGapD = NO;
+static BOOL   WIPrefGapW = NO;
+static BOOL   WIPrefGapS = NO;
 static double WIGapDPad     = 6.0;     // 右侧留白 pt（默认 6；可自由填 0~12）
 static double WIGapOrigPad  = 13.67;   // 原生同心 padding，运行时由 swizzle 刷新
 static int    WIGapLogBudget = 0;      // 诊断日志预算：每次 prefs 重载补 60 条，防布局热路径刷屏
+
+// W/S 都依赖「框架按右边缘 - pad 摆数字」，所以任一开启即让 padding swizzle 工作；
+// 只开 D 时保留 131 的零和换边行为作对照；全关 = v1.2.130 原生行为。
+static BOOL WIGapPaddingActive(void) { return WIPrefGapD || WIPrefGapW || WIPrefGapS; }
+// 收窄量：origPad - pad，钳到 0~12（pad 已在 prefs 钳 0~12，origPad 运行时实测 ~13.67）
+static double WIGapDelta(void) {
+    double d = WIGapOrigPad - WIGapDPad;
+    if (d < 0.0) d = 0.0;
+    if (d > 12.0) d = 12.0;
+    return d;
+}
 static dispatch_queue_t WILogQueue(void) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
@@ -1555,8 +1574,10 @@ static void WIUpdateLandscapeIsland(void) {
 // （WIPillIconFrame 的 WI_ICON_SHIFT_LEFT）是唯一活下来的缝隙手段。
 // 本版（124）探针整体删除——使命完成；preferredEdgeOutsets... 不再被 hook，
 // 框架自动回落原生实现（v1.2.123 起该 hook 已是纯只读，删除行为零变化）。
-// ⚠️ 以上是 124 的历史状态：v1.2.132 在 D 档内重新实现了该方法，只收 trailing 侧，
-// 与 padding swizzle 配套让药丸右边同步收窄；关 D 时仍一律 %orig。
+// ⚠️ 以上是 124 的历史状态：132 在 D 档内重新实现了该方法（只收 trailing 侧），
+// 但 132 实机日志证明它对药丸总宽 W 零影响（W 恒 185.00）→ 133 再次删除，此路封死。
+// ⚠️ 本段 122 的教训仍然有效：框架摆放路径不走 UIView setFrame:、子类拦截会引发大窗回归。
+//    133 的 W 档因此只在 compact 宽度区间(120~300)主动赋值 frame，且带 W0 缓存防累积。
 
 // =====================================================================
 // Hook 原生原型 activity 元素类（v1.0.4 实测命中路径）
@@ -1699,35 +1720,11 @@ static void WIUpdateLandscapeIsland(void) {
     return orig;
 }
 
-// v1.2.91 曾把 preferredEdgeOutsets... 的打点方法删掉（当时只采集段边距、返回 %orig）。
-// v1.2.132 因「右留白可调 + 数字恒贴挖孔」需要让药丸右边同步收窄，重新实现该方法
-//（见下一块）；这次是真的改返回值，且只在 D 开 + 药丸态 + 我们的元素时生效。
-
-// ---------- v1.2.132：D 的第 ② 层——药丸 trailing 侧随 pad 收窄 ----------
-// 只动 trailing，leading 一律原值（左边图标 v1.2.123 定档保持原生）。
-// %orig 的 trailing 正负号在不同版本可能相反 → 按符号自适应收窄，绝不猜方向；
-// 越过零点即 clamp 到 0（只收不放，药丸永不变宽）。绝不 clamp 到 maximum
-//（v1.2.109 撑整屏铁律）。非药丸态 / 非我们元素一律原值。
-- (NSDirectionalEdgeInsets)preferredEdgeOutsetsForLayoutMode:(long long)mode
-                                            suggestedOutsets:(NSDirectionalEdgeInsets)sug
-                                             maximumOutsets:(NSDirectionalEdgeInsets)mx {
-    NSDirectionalEdgeInsets r = %orig;
-    if (!WIGateOpen || !WIPrefGapD || mode != 2 || WIBidOf(self) == nil) return r;
-    double delta = WIGapOrigPad - WIGapDPad;
-    if (delta <= 0.0) return r;
-    double before = r.trailing;
-    double sign = (before < 0.0) ? -1.0 : 1.0;
-    r.trailing -= sign * delta;
-    if (sign > 0.0 && r.trailing < 0.0) r.trailing = 0.0;
-    if (sign < 0.0 && r.trailing > 0.0) r.trailing = 0.0;
-    static unsigned sOHit = 0;
-    sOHit++;
-    if ((sOHit <= 3 || sOHit % 120 == 0) && WIGapLogAllow()) {
-        WILog(@"GAP-D OUTSETS #%u origPad=%.2f pad=%.2f delta=%.2f trailing %.2f -> %.2f sugR=%.2f mxR=%.2f",
-              sOHit, WIGapOrigPad, WIGapDPad, delta, before, r.trailing, sug.trailing, mx.trailing);
-    }
-    return r;
-}
+// ⛔ v1.2.133：preferredEdgeOutsetsForLayoutMode:suggestedOutsets:maximumOutsets: 整体删除。
+// v1.2.132 实机日志实锤这条元素层协议对药丸总宽 W 零影响：返回值从 -18.00 改到 -12.33，
+// 但 GAP-D LAYOUT 的 W 恒 185.00（pad 8/6/2 三档全一样）。加上 v1.2.120「段宽协商对总宽
+// 零影响」、v1.2.121「outsets 只被部分采纳」，元素层两次半实锤 → 此路封死，别再回来试。
+// 框架回落原生实现（行为零变化）。真正能改 W 的落点见下方 W / S 两档。
 
 // 药丸（最小态）视图：图标 + 计数（直接返回自己的紧凑视图，v1.1.0 实测药丸由 leading+trailing 拼成）
 // 注意：本 getter 每帧布局都会被调（日志实测每秒几十次），里面严禁做日志/IO/系统调用
@@ -2113,15 +2110,25 @@ static void WIReadPrefs(void) {
         // v1.2.75：横屏常驻副岛（默认开=横屏补一个只带图标的小岛；关=横屏什么都不显示）
         id lsc = d[@"showInLandscape"];
         WIPrefShowInLandscape = lsc ? [lsc boolValue] : YES;
-        // v1.2.132：只留 D 一个开关 + 一个数值（钳到 0~12，防 107/108 撑屏重演）
+        // v1.2.133：D / W / S 三个独立开关 + 一个共用的右留白数值（钳 0~12，防 107/108 撑屏重演）
         id gd = d[@"gapModeD"];  WIPrefGapD = gd ? [gd boolValue] : NO;
+        id gw = d[@"gapModeW"];  WIPrefGapW = gw ? [gw boolValue] : NO;
+        id gs = d[@"gapModeS"];  WIPrefGapS = gs ? [gs boolValue] : NO;
         id gdp = d[@"gapDPad"];
         if ([gdp respondsToSelector:@selector(doubleValue)]) {
             double v = [gdp doubleValue];
             if (v >= 0.0 && v <= 12.0) WIGapDPad = v;
         }
         WIGapLogBudget = 60;   // 每切一次开关重开诊断额度
-        WILog(@"GAP-CFG D=%d pad=%.1f origPad=%.2f", WIPrefGapD, WIGapDPad, WIGapOrigPad);
+        WILog(@"GAP-CFG D=%d W=%d S=%d pad=%.1f origPad=%.2f delta=%.2f",
+              WIPrefGapD, WIPrefGapW, WIPrefGapS, WIGapDPad, WIGapOrigPad, WIGapDelta());
+        // v1.2.133：S 改的是整岛 root input，切开关后请求一次岛布局让 getter 被重读
+        //（Tellus 实锤 sensorRegionSize 每次布局都会被读；W 档在 layoutSubviews 每帧自钉，不依赖此刷新）
+        if (WIGateOpen && WIApertureVC) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                @try { [[WIApertureVC view] setNeedsLayout]; } @catch (id e) {}
+            });
+        }
         // v1.2.97：上岛延迟秒数（键不存在 = 保持默认 2.0；数字/字符串都收，范围钳 1~60）
         id dl = d[@"delay"];
         if ([dl respondsToSelector:@selector(doubleValue)]) {
@@ -2350,14 +2357,15 @@ static void WINotificationArrived(NSString *bid, BOOL count) {
 // 下岛"一起连坐干掉了（长按闸门所在的手势/计时器回调是元素交互的公共路径，禁一个动作
 // 会连坐点击链路）。长按行为恢复原生：主岛副岛都能长按展开。
 // =====================================================================
-// v1.2.132：档 D（框架 padding 定向压小）+ 布局诊断（只读，绝不改 frame）
+// v1.2.133：D（框架 padding 定向压小）+ W（收元素 frame 宽）+ S（收 sensorRegion）
 // ---------------------------------------------------------------------
 // 框架反汇编（SAUIElementView.m）+ iOS16 runtime header 双向实锤：
 //   -_paddingForView:fromProvider:inLayoutMode: 默认写死 12.0（host 可用
 //   concentricPaddingForProvidedView:fromViewProvider: 覆盖；本机实测 13.67）；
 //   layoutSubviews 用它把 trailing view 右对齐摆进药丸：x = 可用区右边界 - view宽。
 // v1.2.131 实机：只改 padding → 右空白减多少、挖孔侧就多多少（零和换边）。
-// v1.2.132 由元素层 outsets 同步收窄药丸右边，把数字钉回原生贴挖孔位。
+// v1.2.132 实机：元素层 outsets 改不动药丸总宽 W（恒 185.00）→ 已删。
+// v1.2.133 改直接动 W：W 档收 SAUIElementView.frame.width；S 档收整岛 root input。
 // 编译期最小声明（铁律：私有类只有 Logos 前向声明时取不到属性/方法）。
 // =====================================================================
 @interface SAUIElementView : UIView
@@ -2376,7 +2384,7 @@ static WIGapPaddingFn WIGapOrigPadding = NULL;
 
 static double WIGapPaddingHook(id self, SEL _cmd, id view, id provider, long long mode) {
     double orig = WIGapOrigPadding ? WIGapOrigPadding(self, _cmd, view, provider, mode) : 12.0;
-    if (!WIGateOpen || !WIPrefGapD) return orig;
+    if (!WIGateOpen || !WIGapPaddingActive()) return orig;
     if (mode != 2) return orig;
     if (WIBidOf(provider) == nil) return orig;
     id lead = objc_getAssociatedObject(provider, &kWILeadingKey);
@@ -2392,7 +2400,7 @@ static double WIGapPaddingHook(id self, SEL _cmd, id view, id provider, long lon
         return orig;
     }
     sDHit++;
-    WIGapOrigPad = orig;   // v1.2.132：运行时记录原生同心 padding，供 outsets 收窄量用
+    WIGapOrigPad = orig;   // v1.2.133：运行时记录原生同心 padding，供 W/S 两档算 delta 用
     if ((sDHit <= 3 || sDHit % 120 == 0) && WIGapLogAllow()) {
         WILog(@"GAP-D HIT #%u orig=%.2f -> %.2f", sDHit, orig, WIGapDPad);
     }
@@ -2409,28 +2417,120 @@ static void WISetupGapDPadding(void) {
     WILog(@"GAP-D swizzle installed enc=%s", method_getTypeEncoding(m));
 }
 
+// ---------- v1.2.133 档 S：整岛 root input（Tellus iOS16.7 实锤唯一能改药丸宽的 getter） ----------
+// Compact pill width = sensorRegionSize(125) + content outsets；_inertSize 等派生 getter
+// hook 了只改派生数字、药丸宽纹丝不动。这里只在我们的药丸在岛上时减 delta，
+// 下岛自动恢复原值，避免整岛长期变形。W 与 S 互斥（同时开只让 W 生效，防双重收缩）。
+typedef CGSize (*WISensorSizeFn)(id, SEL);
+static WISensorSizeFn WISensorOrig = NULL;
+
+// trylock 而非 lock：sensorRegionSize 在布局栈里被调，万一同一线程已持 WIStateMx，
+// 非递归 mutex 会自锁死。拿不到锁就保守当作"药丸还在"（多生效一帧，无害）。
+static BOOL WIPillIsLive(void) {
+    if (pthread_mutex_trylock(&WIStateMx) != 0) return YES;
+    BOOL live = (WIAssertions.count > 0);
+    pthread_mutex_unlock(&WIStateMx);
+    return live;
+}
+
+static CGSize WISensorHook(id self, SEL _cmd) {
+    CGSize s = WISensorOrig ? WISensorOrig(self, _cmd) : CGSizeMake(125.0, 36.667);
+    if (!WIGateOpen || !WIPrefGapS || WIPrefGapW) return s;   // W 优先
+    double delta = WIGapDelta();
+    if (delta <= 0.0 || !WIPillIsLive()) return s;
+    double nw = s.width - delta;
+    if (nw < 100.0) return s;                                  // 防异常值把岛压塌
+    static unsigned sS = 0;
+    sS++;
+    if ((sS <= 3 || sS % 240 == 0) && WIGapLogAllow()) {
+        WILog(@"GAP-S SENSOR #%u width %.2f -> %.2f delta=%.2f live=1", sS, s.width, nw, delta);
+    }
+    return CGSizeMake(nw, s.height);
+}
+
+static void WISetupGapSSensor(void) {
+    if (WISensorOrig) return;   // 幂等
+    Class c = NSClassFromString(@"SBUISystemApertureLayoutMetrics");
+    if (!c) { WILog(@"GAP-S class missing (skip)"); return; }
+    Method m = class_getInstanceMethod(c, NSSelectorFromString(@"sensorRegionSize"));
+    if (!m) { WILog(@"GAP-S method missing (skip)"); return; }
+    WISensorOrig = (WISensorSizeFn)method_setImplementation(m, (IMP)WISensorHook);
+    WILog(@"GAP-S swizzle installed enc=%s", method_getTypeEncoding(m));
+}
+
 %hook SAUIElementView
 
-// v1.2.132：只读布局诊断。C 档的"事后右移 trailing"整体删除——数字位置由
-// outsets 收窄 + padding 两者自然决定，再插手 frame 只会重复位移（131 实锤换边）。
-// 这里只记录：药丸宽 / 左段右缘 / trailing 段起点与宽 / 两侧空白，
-// 用来一眼判断「数字有没有回到原生贴挖孔位」+「右留白是不是 = pad」。
+// 档 W（主推）：框架布局摆完之后收 self.frame.size.width。
+// 只减 size.width、origin.x 不动 ⇒ 左边缘与左图标完全不动，只有右边缘收进来；
+// 下一帧框架按新宽摆 trailing：x = W_new - pad - tw = W0 - origPad - tw = 原生贴挖孔位。
+// 闸门只认 compact 宽度区间（实测药丸 185 / 展开 407；Tellus maximumCompactSize 286.7）。
+// W0 缓存 + 值不等才写 + 重入保护：防每帧累加、防 layoutSubviews 递归（131 C 档教训）。
+// 关 W 时在同一宽度档内还原缓存的原始宽，绝不把 expanded 的 407 错写成 compact 的 W0。
 - (void)layoutSubviews {
     %orig;
-    if (!WIGateOpen || !WIPrefGapD) return;
+    static char kWIBaseWKey;      // 框架原始宽 W0（NSNumber）
+    static char kWILastDeltaKey;  // 上一次 delta，用于识别"我们自己写进去的回读值"
+    static BOOL sWInLayout = NO;
+    if (!WIGateOpen || sWInLayout) return;
     id provider = [self elementViewProvider];
     if (WIBidOf(provider) == nil) return;
+
+    double W       = [self bounds].size.width;
+    double delta   = WIGapDelta();
+    BOOL   wantW   = WIPrefGapW && delta > 0.0;
+    BOOL   compact = (W > 120.0 && W < 300.0);
+    double W0 = W, target = W;
+    BOOL   didFix = NO;
+
+    if (wantW && compact) {
+        NSNumber *base = objc_getAssociatedObject(self, &kWIBaseWKey);
+        if (base) {
+            NSNumber *lastD = objc_getAssociatedObject(self, &kWILastDeltaKey);
+            double b = [base doubleValue];
+            double prevD = lastD ? [lastD doubleValue] : 0.0;
+            if (fabs(W - (b - prevD)) <= 1.5) W0 = b;   // 回读：基准不变，绝不二次收窄
+        }
+        objc_setAssociatedObject(self, &kWIBaseWKey, @(W0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, &kWILastDeltaKey, @(delta), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        target = W0 - delta;
+        if (target < 100.0) target = W0;
+        if (fabs(W - target) > 0.5) {
+            sWInLayout = YES;
+            CGRect f = self.frame;
+            f.size.width = target;
+            self.frame = f;
+            sWInLayout = NO;
+            didFix = YES;
+        }
+    } else {
+        NSNumber *base = objc_getAssociatedObject(self, &kWIBaseWKey);
+        if (base && compact) {
+            double b = [base doubleValue];
+            if (fabs(W - b) > 0.5 && fabs(W - b) < 40.0) {
+                sWInLayout = YES;
+                CGRect f = self.frame;
+                f.size.width = b;
+                self.frame = f;
+                sWInLayout = NO;
+                didFix = YES;
+            }
+            objc_setAssociatedObject(self, &kWIBaseWKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(self, &kWILastDeltaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+
     static unsigned sLH = 0;
     sLH++;
-    if ((sLH <= 3 || sLH % 120 == 0) && WIGapLogAllow()) {
+    if ((sLH <= 3 || sLH % 120 == 0 || didFix) && WIGapLogAllow()) {
         UIView *tv = [self trailingTransformView];
         UIView *lv = [self respondsToSelector:@selector(leadingTransformView)] ? [self leadingTransformView] : nil;
-        double W   = [self bounds].size.width;
+        double Wa  = [self bounds].size.width;
         double tx  = tv ? tv.frame.origin.x : -1.0;
         double tw  = tv ? tv.frame.size.width : -1.0;
         double lmx = lv ? CGRectGetMaxX(lv.frame) : -1.0;
-        WILog(@"GAP-D LAYOUT #%u W=%.2f leadMaxX=%.2f trail(x=%.2f w=%.2f) rightGap=%.2f leftGap=%.2f pad=%.2f origPad=%.2f",
-              sLH, W, lmx, tx, tw, W - (tx + tw), tx - lmx, WIGapDPad, WIGapOrigPad);
+        WILog(@"GAP-W LAYOUT #%u D=%d W=%d S=%d W0=%.2f target=%.2f W=%.2f delta=%.2f trail(x=%.2f w=%.2f) rightGap=%.2f leftGap=%.2f mode=%lld fixed=%d",
+              sLH, WIPrefGapD, WIPrefGapW, WIPrefGapS, W0, target, Wa, delta,
+              tx, tw, Wa - (tx + tw), tx - lmx, WILiveMode(provider), didFix);
     }
 }
 
@@ -2442,7 +2542,8 @@ static void WISetupGapDPadding(void) {
 - (void)viewDidLoad {
     %orig;
     WIApertureVC = self;
-    WISetupGapDPadding();  // v1.2.132 档 D 兜底装配（ctor 时类未加载过也不怕，幂等）
+    WISetupGapDPadding();  // v1.2.133 档 D 兜底装配（ctor 时类未加载过也不怕，幂等）
+    WISetupGapSSensor();   // v1.2.133 档 S 兜底装配（同样判空 + 幂等）
     WILog(@"captured SBSystemApertureViewController (class=%@)", NSStringFromClass([(id)self class]));
     // v1.2.1：SB 完全启动后才装配 KVO / 放行注册（v1.2.0 在 %ctor 极早期装配实测引发启动挂死）
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)),
@@ -2607,9 +2708,11 @@ static void WISetupGapDPadding(void) {
     WISetupNCHooks();   // v1.2.104：优先在装载期装（类已在则立即生效，否则 _addBulletin: 兜底再试）
     WIReadPrefs();
     WIArmPrefsWatch();  // v1.2.128：prefs 热生效（vnode 事件驱动；logging 开关切了立即生效，无需 Respring）
-    WISetupGapDPadding();  // v1.2.132 档 D：判空 swizzle（缺席只记日志，绝不崩）；viewDidLoad 再兜一次
-    // v1.2.132：preferredEdgeOutsets 重新启用（%hook 内实现，只在 D 开且药丸态收 trailing），
-    // 与上面的 padding swizzle 是同一档的两层，不是新开关；关 D 时一律 %orig，行为零变化
+    WISetupGapDPadding();  // v1.2.133 档 D：判空 swizzle（缺席只记日志，绝不崩）；viewDidLoad 再兜一次
+    WISetupGapSSensor();   // v1.2.133 档 S：整岛 root input 判空 swizzle
+    // v1.2.133：元素层 preferredEdgeOutsets 已封死删除（132 实机证明改不动 W）。
+    // 现在由 D(padding) + W(收元素 frame 宽) + S(收 sensorRegion) 三个独立开关组成，
+    // W/S 互斥且都自动带动 D 的 padding 逻辑；全关时行为 = v1.2.130。
     WILog(@"=== NotificationIslandPersist v%@ loaded, springboard pid=%d ===", WI_VERSION, getpid());
     WILog(@"PREFS-BOOT enabled=%d showCount=%d showOnLockscreen=%d showInLandscape=%d landX=%.1f landY=%.1f logging=%d whitelist=%lu",
           WIPrefEnabled, WIPrefShowCount, WIPrefShowOnLockscreen ? 1 : 0, WIPrefShowInLandscape ? 1 : 0,

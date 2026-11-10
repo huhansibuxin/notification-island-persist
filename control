@@ -1,8 +1,8 @@
 Package: com.huhansibuxin.notificationislandpersist
 Name: 通知常驻岛
-Version: 1.2.132
+Version: 1.2.133
 Architecture: iphoneos-arm64
-Description: 所有通知在原生灵动岛显示结束后续命为常驻小药丸(左App图标+右未读计数)；点击跳App；打开App即下屏。设置里可开关常驻总开关、调试日志，并按App选择是否常驻(依赖AltList)。v1.2.132：宽度只留 D 单档（一个开关 + 可自由填的右留白值，默认 6）。数字恒保持原生贴挖孔的自适应位置、左侧图标完全不动，只有「数字到药丸右边缘」的留白随数值变化（7 长 / 6 中 / 2 最短）；由 padding swizzle + trailing outsets 同步收窄两层配合实现。A/C 两档已删；关 D 时行为与 v1.2.130 一致；GAP-D 诊断日志受调试日志开关门控。
+Description: 所有通知在原生灵动岛显示结束后续命为常驻小药丸(左App图标+右未读计数)；点击跳App；打开App即下屏。设置里可开关常驻总开关、调试日志，并按App选择是否常驻(依赖AltList)。v1.2.133 宽度测试版：132 实机证明元素层 outsets 改不动药丸总宽(恒185)，本版删掉该层，新增两个独立收宽开关 W(收 SAUIElementView.frame 宽，元素级只收右边，主推) 与 S(收 SBUISystemApertureLayoutMetrics.sensorRegionSize，整岛级，备用)，各配一个开关分别测；W/S 互斥且自动带动 padding 逻辑，D 单开可作零和换边对照。共用右留白数值 0~12 默认 6，全关行为与 v1.2.130 一致；GAP 诊断日志受调试日志开关门控。
 Maintainer: huhansibuxin
 Author: huhansibuxin
 Section: Tweaks
