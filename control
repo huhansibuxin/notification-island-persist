@@ -1,8 +1,8 @@
 Package: com.huhansibuxin.notificationislandpersist
 Name: 通知常驻岛
-Version: 1.2.134
+Version: 1.2.135
 Architecture: iphoneos-arm64
-Description: 所有通知在原生灵动岛显示结束后续命为常驻小药丸(左App图标+右未读计数)；点击跳App；打开App即下屏。设置里可开关常驻总开关、调试日志，并按App选择是否常驻(依赖AltList)。v1.2.134 宽度测试版：133 实机实锤 W(事后改 frame) 会令 SpringBoard highwater 被 jetsam 杀、S(整岛 sensorRegion) 会把锁屏解锁图标裁半，两档均删。本版改为两个「只收右边、左边不动、只作用本药丸」的独立开关：R＝在 setFrame:/setBounds: 入口收宽(框架用新 bounds 自己摆数字，零布局循环)；M＝padding 保持原生 + layer mask 裁右边缘(纯视觉、零布局触发)。D 单开保留零和换边对照；共用右留白数值 0~12 默认 6，全关行为与 v1.2.130 一致；GAP 诊断日志受调试日志开关门控。
+Description: 所有通知在原生灵动岛显示结束后续命为常驻小药丸(左App图标+右未读计数)；点击跳App；打开App即下屏。设置里可开关常驻总开关、调试日志，并按App选择是否常驻(依赖AltList)。v1.2.135 稳定回退版：功能代码与 10-25 的 v1.2.130 正式版逐字节一致（僵尸药丸修复 + 日志开关热生效）；11-10 的 131~134 宽度实验(D/A/C/W/S/R/M)实机证实无法只收右边缘、整体回退，设置页不再有宽度实验项。版本号仅因 dpkg 不接受降级而抬高。CI 只构建 roothide。
 Maintainer: huhansibuxin
 Author: huhansibuxin
 Section: Tweaks

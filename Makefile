@@ -3,16 +3,18 @@ export ARCHS = arm64e
 
 INSTALL_TARGET_PROCESSES = SpringBoard
 export _THEOS_PLATFORM_DPKG_DEB_COMPRESSION = gzip
-# scheme 由 CI/环境变量决定（rootless 默认，roothide 构建时 CI 传 roothide）；
-# 必须用 ?= 条件赋值——make 里普通赋值会覆盖环境变量，roothide job 会被打回 rootless
+# v1.2.135 起 CI 只构建 roothide，不再出 rootless。
+# 必须用 ?= 条件赋值——make 里普通赋值会覆盖环境变量，CI 传的 roothide 会被打回 rootless。
 THEOS_PACKAGE_SCHEME ?= rootless
 export THEOS_PACKAGE_SCHEME
 
 TWEAK_NAME = NotificationIslandPersist
 
 NotificationIslandPersist_FILES = Tweak.xm
-NotificationIslandPersist_CFLAGS = -fobjc-arc
-NotificationIslandPersist_FRAMEWORKS = UIKit QuartzCore
+# NIP_EXTRA_CFLAGS：CI 的 pure flavor 注入 -DNIP_PURE，编译期剥离全部日志代码；
+# log flavor 不注入（变量为空），保持 v1.2.130 原样。
+NotificationIslandPersist_CFLAGS = -fobjc-arc $(NIP_EXTRA_CFLAGS)
+NotificationIslandPersist_FRAMEWORKS = UIKit
 # 安全网：把警告当普通信息，避免 theos 默认 -Werror 因小警告挂掉 CI
 ERROR_ON_WARNINGS = 0
 

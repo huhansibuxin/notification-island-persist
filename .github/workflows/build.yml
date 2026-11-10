@@ -9,24 +9,15 @@ jobs:
     runs-on: macos-15
     strategy:
       matrix:
-        variant: [rootless, roothide]
+        flavor: [log, pure]
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # rootless 用官方 theos；roothide 必须用 roothide 官方 fork 的 theos
-      # （github.com/roothide/theos），普通 theos 不认 roothide scheme
-      - name: Setup Theos (Rootless)
-        if: matrix.variant == 'rootless'
-        run: |
-          git clone --recurse-submodules https://github.com/theos/theos.git ${{ runner.temp }}/theos
-          find ${{ runner.temp }}/theos/bin -name "*.pl" -exec sed -i '' '1s|#!/usr/bin/perl|#!/usr/bin/env perl|' {} \;
-          echo "THEOS=${{ runner.temp }}/theos" >> $GITHUB_ENV
-          echo "THEOS_PACKAGE_SCHEME=rootless" >> $GITHUB_ENV
-
+      # v1.2.135 起只构建 roothide（老板定调，不再出 rootless）。
+      # roothide 必须用官方 fork 的 theos，普通 theos 不认 roothide scheme。
       - name: Setup Theos (Roothide)
-        if: matrix.variant == 'roothide'
         run: |
           git clone --recurse-submodules https://github.com/roothide/theos.git ${{ runner.temp }}/theos
           find ${{ runner.temp }}/theos/bin -name "*.pl" -exec sed -i '' '1s|#!/usr/bin/perl|#!/usr/bin/env perl|' {} \;
@@ -37,7 +28,6 @@ jobs:
         run: |
           # 新版 Homebrew 默认要求 tap trust，未信任时 brew install 直接中断
           # （报错提示 brew trust ... / HOMEBREW_NO_REQUIRE_TAP_TRUST）。
-          # CI runner 上装的是第三方 tap，这里显式关掉该检查。
           export HOMEBREW_NO_REQUIRE_TAP_TRUST=1
           brew install dpkg ldid
 
@@ -49,15 +39,48 @@ jobs:
           mv sdks-master/iPhoneOS16.5.sdk .
           rm -rf sdks-master master.zip
 
-      # AltList：App 多选子页的 ATL 控制器由它提供（Choicy 同款依赖）。
-      # 官方 install_to_theos.sh 只装默认(要 14.5 SDK)+rootless 两个 scheme，且其 Makefile 声明
-      # PRIVATE_FRAMEWORKS = Preferences（16.5 社区 SDK 缺 Preferences.tbd 会挂）——
-      # 处理：sed 删掉该声明改用 dynamic_lookup + make 命令行覆盖 TARGET，rootless/roothide 各编一份
+      # pure flavor：① 设置页删掉「调试日志」开关 ② control 描述换成纯净版
+      # ③ 注入 -DNIP_PURE（Tweak.xm 里 WILog 全部调用点编译期抹除）。
+      - name: Configure pure flavor
+        if: matrix.flavor == 'pure'
+        run: |
+          python3 - <<'PY'
+          import plistlib
+          p = 'niprefs/Resources/Root.plist'
+          with open(p, 'rb') as f:
+              d = plistlib.load(f)
+          d['items'] = [it for it in d['items']
+                        if not (isinstance(it, dict) and it.get('key') == 'logging')]
+          with open(p, 'wb') as f:
+              plistlib.dump(d, f)
+
+          cp = 'control'
+          lines = open(cp, encoding='utf-8').read().splitlines()
+          desc = ('Description: 所有通知在原生灵动岛显示结束后续命为常驻小药丸(左App图标+右未读计数)；'
+                  '点击跳App；打开App即下屏。设置里可开关常驻总开关，并按App选择是否常驻(依赖AltList)。'
+                  'v1.2.135 纯净版：功能与 v1.2.130 正式版一致；编译期剥离全部日志代码与格式串，'
+                  '运行时零日志文件 IO、不创建日志文件，设置页亦不含调试日志开关。仅构建 roothide。')
+          for i, ln in enumerate(lines):
+              if ln.startswith('Description:'):
+                  lines[i] = desc
+          open(cp, 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
+          PY
+          echo "NIP_EXTRA_CFLAGS=-DNIP_PURE" >> $GITHUB_ENV
+
       - name: Build
         run: make package
+
+      # 两个 flavor 同包名同版本，靠文件名后缀区分，Filza / 交付脚本都能分清；
+      # 名字里带 roothide 便于交付脚本按 roothide 规则筛出全部 flavor。
+      - name: Tag deb filename
+        run: |
+          for f in packages/*.deb; do
+            mv "$f" "${f%.deb}-roothide-${{ matrix.flavor }}.deb"
+          done
+          ls -l packages/
 
       - name: Upload deb
         uses: actions/upload-artifact@v4
         with:
-          name: NotificationIslandPersist-${{ matrix.variant }}
+          name: NotificationIslandPersist-roothide-${{ matrix.flavor }}
           path: packages/*.deb
