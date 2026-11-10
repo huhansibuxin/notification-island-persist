@@ -12,7 +12,7 @@ TWEAK_NAME = NotificationIslandPersist
 
 NotificationIslandPersist_FILES = Tweak.xm
 NotificationIslandPersist_CFLAGS = -fobjc-arc
-NotificationIslandPersist_FRAMEWORKS = UIKit
+NotificationIslandPersist_FRAMEWORKS = UIKit QuartzCore
 # 安全网：把警告当普通信息，避免 theos 默认 -Werror 因小警告挂掉 CI
 ERROR_ON_WARNINGS = 0
 
