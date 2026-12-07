@@ -2112,6 +2112,12 @@ static void WIReadPrefs(void) {
             // 选择页从未保存过：默认微信 + QQ 常驻（老板指定）
             [WIPersistentBIDs addObjectsFromArray:@[ @"com.tencent.xin", @"com.tencent.mqq" ]];
         }
+        // v1.2.137：AirPodsVolume 遗忘提醒常驻（老板 2026-12-07 定案）。
+        // 该提醒由 SpringBoard 内 BBServer 直接 publish，sectionID=插件域
+        // com.huhansibuxin.airpodsvolume，**没有 App 可供 AltList 勾选**，
+        // 所以固定加入白名单，不受 enabledApps 数组变化影响（用户改选择页
+        // 也不会把它挤掉）。图标取不到时药丸走既有蓝点占位，零额外开销。
+        [WIPersistentBIDs addObject:@"com.huhansibuxin.airpodsvolume"];
         WIStateUnlock();
     } @catch (id e) {}
 }

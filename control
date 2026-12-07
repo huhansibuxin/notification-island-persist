@@ -1,6 +1,6 @@
 Package: com.huhansibuxin.notificationislandpersist
 Name: 通知常驻岛
-Version: 1.2.136
+Version: 1.2.137
 Architecture: iphoneos-arm64
 Description: 所有通知在原生灵动岛显示结束后续命为常驻小药丸(左App图标+右未读计数)；点击跳App；打开App即下屏。设置里可开关常驻总开关、调试日志，并按App选择是否常驻(依赖AltList)。v1.2.136：基于 v1.2.130 稳定基线（僵尸药丸修复 + 日志开关热生效，131~134 宽度实验已整体回退）合入 4 项审计优化：①trailingView 隐藏态每帧热路径提前 return，省掉对已为 nil 的关联对象每帧写 nil；②删除只写不读的 WIElements 死字典；③prefs plist 首次不存在时改挂偏好目录事件源，用户第一次保存设置即可热生效；④设置页「需 Respring」文案与实际热生效行为对齐。功能行为不变。CI 只构建 roothide，log / pure 双版本。
 Maintainer: huhansibuxin
