@@ -59,7 +59,7 @@ jobs:
           lines = open(cp, encoding='utf-8').read().splitlines()
           desc = ('Description: 所有通知在原生灵动岛显示结束后续命为常驻小药丸(左App图标+右未读计数)；'
                   '点击跳App；打开App即下屏。设置里可开关常驻总开关，并按App选择是否常驻(依赖AltList)。'
-                  'v1.2.136 纯净版：功能与 v1.2.130 正式版一致，含 4 项审计优化；编译期剥离全部日志代码与格式串，'
+                  'v1.2.138 纯净版：基于 v1.2.136 稳定基线（含 4 项审计优化），已剔除 AirPodsVolume 遗忘提醒常驻白名单；编译期剥离全部日志代码与格式串，'
                   '运行时零日志文件 IO、不创建日志文件，设置页亦不含调试日志开关。仅构建 roothide。')
           for i, ln in enumerate(lines):
               if ln.startswith('Description:'):

@@ -1,4 +1,4 @@
-// NotificationIslandPersist v1.2.136（v1.2.130 稳定基线 + 审计优化：隐藏态热路径早退 / 删死字典 / prefs 首次落盘兜底 / 设置页文案）
+// NotificationIslandPersist v1.2.138（v1.2.136 稳定基线 + 剔除 AirPods 遗忘提醒常驻白名单；WI_VERSION 宏与 control 版本对齐）
 // 所有通知在原生灵动岛显示结束后，续命为常驻小药丸（左 App 图标 + 右未读计数）；点击跳 App；
 // 打开对应 App 即下屏。注入目标：com.apple.springboard（**iOS 16 only**，版本闸门见文件尾 %ctor）
 //
@@ -58,7 +58,7 @@
 
 // v1.2.93：版本号单一来源 —— 发版时同步改这里 + control 的 Version 两处即可（启动日志引用本宏，
 // 避免出现"control 已是新版、日志仍打旧版号"的排查误导）
-#define WI_VERSION @"1.2.136"
+#define WI_VERSION @"1.2.138"
 
 // ---------- v1.2.124 全量优化总览（老板指令：探针全删 / 日志受门控 / 热路径精确命中 / 鲁棒性） ----------
 // ① 探针整体删除：v1.2.116~123 缝隙探针（PROBE-OUTSETS / PROBE-GEOM2 / WIProbeGeomNow /
@@ -2112,12 +2112,9 @@ static void WIReadPrefs(void) {
             // 选择页从未保存过：默认微信 + QQ 常驻（老板指定）
             [WIPersistentBIDs addObjectsFromArray:@[ @"com.tencent.xin", @"com.tencent.mqq" ]];
         }
-        // v1.2.137：AirPodsVolume 遗忘提醒常驻（老板 2026-12-07 定案）。
-        // 该提醒由 SpringBoard 内 BBServer 直接 publish，sectionID=插件域
-        // com.huhansibuxin.airpodsvolume，**没有 App 可供 AltList 勾选**，
-        // 所以固定加入白名单，不受 enabledApps 数组变化影响（用户改选择页
-        // 也不会把它挤掉）。图标取不到时药丸走既有蓝点占位，零额外开销。
-        [WIPersistentBIDs addObject:@"com.huhansibuxin.airpodsvolume"];
+        // v1.2.138：剔除 AirPodsVolume 遗忘提醒常驻（老板 2026-12-10 定案：该提醒不必上岛）。
+        // v1.2.137 曾把 sectionID=com.huhansibuxin.airpodsvolume 固定塞进白名单，现恢复
+        // v1.2.136 行为——白名单完全由 AltList 的 enabledApps 决定，插件域本地通知不再常驻。
         WIStateUnlock();
     } @catch (id e) {}
 }
